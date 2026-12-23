@@ -4,6 +4,8 @@ Turn a lecture into a slide deck. Paste or record a lecture, let the agents pull
 
 Built for the [Open Agentic Web Challenge](https://cognizant-agenticweb.devpost.com/) (Cognizant, Devpost). Submissions close 11 January 2027.
 
+**Try it live: https://ryannb01.github.io/DeckCast/** — no account, no install. Press **Load the sample lecture**, then **Build deck**, then **Export as .pptx**. Everything runs in your browser; add your own AI provider key in the settings panel above the chat if you want the model-written path (see Bring your own key).
+
 ## How it works
 
 Give it a lecture in one of three ways: paste a transcript, record with your microphone, or upload an audio file, which is transcribed on the device with Whisper. Four specialist agents turn it into a deck:
@@ -13,9 +15,29 @@ Give it a lecture in one of three ways: paste a transcript, record with your mic
 - **slide_designer** turns the outline into slide content: layout, concise slide text and simple visuals. With a real model key it refines the wording through the model; without one, the deterministic outline stands.
 - **fact_checker** verifies every slide claim against the transcript and flags anything not grounded in it. No invented content, ever.
 
-The front agent, **deckcast_producer**, orchestrates the four specialists and talks to you. The agents act on the page through seven site actions: `get_lecture_state`, `set_transcript`, `build_outline`, `set_outline`, `render_slides`, `verify_deck`, `export_deck`.
+The front agent, **deckcast_producer**, orchestrates the four specialists and talks to you. The agents act on the page through eight site actions: `get_lecture_state`, `set_transcript`, `build_outline`, `set_outline`, `render_slides`, `verify_deck`, `export_deck`, `set_slide_pattern`.
 
 DeckCast is an open agentic website: the agent network is published as data (`agent-manifest.json`, `deckcast.network.json`), runs in your browser, and follows the [Open Agentic Web MVP spec](https://github.com/cognizant-ai-labs/agentic-web) (Profile 0.2).
+
+```mermaid
+flowchart LR
+    L[Lecture: paste, mic, or audio] --> P[deckcast_producer]
+    P --> T[transcriber]
+    P --> S[structure]
+    P --> D[slide_designer]
+    P --> F[fact_checker]
+    P -. visitor agrees first .-> Q[quiz_generator peer]
+    P --> A[8 site actions on the page]
+    A --> X[Slides preview + .pptx export]
+```
+
+## Open Agentic Web conformance
+
+- **Network as data:** `agent-manifest.json` publishes the networks, front agents, site actions and peer policy; `deckcast.network.json` (and `quiz_generator.network.json` for the peer) describe the agent networks themselves.
+- **Runtime in the browser:** `runtime/` runs the network on the page; no server holds the lecture, the deck, or your key.
+- **Interface for people and agents:** the page for visitors, the chat panel for talking to the producer, and the eight site actions (`get_lecture_state`, `set_transcript`, `build_outline`, `set_outline`, `render_slides`, `verify_deck`, `export_deck`, `set_slide_pattern`) for agents acting on the page.
+- **BYOK:** visitors bring their own provider key; the host pays nothing and never sees the key. Without a key the site still works in demo/deterministic mode.
+- **Peer policy closed:** the only peer called is the quiz generator sibling network on this same site, after the visitor agrees in chat, and it receives only the request text.
 
 ## Run it locally
 
@@ -32,13 +54,13 @@ The fastest demo: press **Load the sample lecture**, then **Build deck**, then *
 By default the assistant runs in demo mode: it can build decks from the page, but its writing and fact checking use a demo model. For real model calls, add your own AI provider key in **AI model settings** in the assistant panel. Pick a provider, get a key from that provider's site, and paste it in. The key is stored in your browser's localStorage only. It is sent only to the provider you choose, never to DeckCast, never to any peer site, and never into a URL or a file. Set a spending limit on the key with your provider before you use it.
 
 - **Google AI Studio (free tier).** Go to https://aistudio.google.com/apikey and sign in with a Google account. Press **Get API key**, then **Create API key**, and copy the key (it starts with `AIza`, or `AQ.` for newer keys; the page recognises both and fills in the Google settings itself). Back in DeckCast, pick **Google AI Studio** in AI model settings and paste it in. Model used: `gemini-3.8-flash`.
-- **Groq (free tier).** Go to https://console.groq.com/keys and sign in. Press **Create API Key**, give it a name, and copy the key (it starts with `gsk_`). **Groq shows the key only once** — if you close the page without copying it, create a new one. Back in DeckCast, pick **Groq** in AI model settings and paste it in. Model used: `openai/gpt-oss-120b`.
+- **Groq (free tier).** Go to https://console.groq.com/keys and sign in. Press **Create API Key**, give it a name, and copy the key (it starts with `gsk_`). **Groq shows the key only once** — if you close the page without copying it, create a new one. Back in DeckCast, pick **Groq** in AI model settings and paste it in. Model used: `openai/gpt-oss-120b`. Note the free tier's 8,000 tokens-per-minute limit is below what a full DeckCast turn needs (see the token budget section), so Groq free usually falls back to the deterministic deck; Google AI Studio's free tier is the one that fits.
 - **OpenAI (billing may be required).** Go to https://platform.openai.com/api-keys and sign in. Press **Create new secret key**, and copy the key (it starts with `sk-proj-`). Back in DeckCast, pick **OpenAI** in AI model settings and paste it in. Model used: `gpt-5.5`.
 - **Anthropic (billing may be required).** Go to https://console.anthropic.com/settings/keys and sign in. Press **Create Key**, and copy the key (it starts with `sk-ant-`). Back in DeckCast, pick **Anthropic** in AI model settings and paste it in. Model used: `claude-sonnet-4-6`.
 
 You can also point DeckCast at any other OpenAI-compatible provider by entering its router URL and key in the same settings panel.
 
-How to tell it worked: after you paste a key, the assistant panel shows an **LLM configured** badge, and the next deck you build is written and fact checked by the real model. You can confirm on the provider's side too — its usage page should show calls going out (for example, a fresh Groq key shows 0 API calls until the first real run).
+How to tell it worked: paste the key, then press **Save and start** (typing alone only fills the form). The settings panel names the provider it detected from the key, and after the first successful model answer the assistant badge names that provider and model. The next deck you build is then written and fact checked by the real model. If the page cannot tell which provider a key belongs to, it says so and will not silently run it against a default provider. You can confirm on the provider's side too — its usage page should show calls going out (for example, a fresh Groq key shows 0 API calls until the first real run).
 
 ## Privacy
 
@@ -97,7 +119,7 @@ How it works, honestly: a pattern is a small validated spec (a motif, up to thre
 
 Brown and cream plus baby blue. Paper `#F3E9D7`, card `#FAF6EF`, ink `#2B1D12`, muted brown `#6B5847`, baby blue `#8EC8EE` (ink text on it), soft tint `#E8F1F8`, borders `#E3D9CB`. Colours are defined in OKLCH with hex fallbacks. The baby-blue call to action is the only saturated colour on the site; cream stays the dominant field, blue is the accent. Fonts are self-hosted IBM Plex Sans, no Google Fonts. No em dashes in user-visible text (the Bring your own key section above is the one exception, kept verbatim), no emojis in the UI, no gradients, no Inter, no Lucide.
 
-## What's in v0.2
+## What works today
 
 - Paste a transcript, load the sample lecture, record with the microphone, or upload an audio file: uploaded audio is transcribed on the device with Whisper, with model download and transcription progress, a retry button, and playback.
 - Microphone beyond Chrome and Edge: browsers without live speech recognition record with MediaRecorder and transcribe with Whisper after stopping.
@@ -109,14 +131,20 @@ Brown and cream plus baby blue. Paper `#F3E9D7`, card `#FAF6EF`, ink `#2B1D12`, 
 - Deterministic outline and deck building: every bullet comes from a transcript sentence and keeps a link to its source sentence.
 - Deterministic fact check: each bullet is checked against its source sentence, and failures are reported with slide and line. Model-written bullets are checked against the whole transcript.
 - Slide rendering in the browser and real .pptx export (PptxGenJS, vendored locally in `vendor/`), with speaker notes in the PowerPoint notes pane rather than printed on the slide face.
-- The agent network boots in the browser from `agent-manifest.json` and `deckcast.network.json`, with the chat panel, the AI model settings panel, and the seven site actions wired in.
+- The agent network boots in the browser from `agent-manifest.json` and `deckcast.network.json`, with the chat panel, the AI model settings panel, and the eight site actions wired in.
 - Mobile layout, mobile menu, favicon, custom 404 page, and a Content Security Policy.
 - Privacy and terms pages, sitemap and robots.txt, a social preview image, and Open Graph tags.
 - A GitHub Actions workflow that runs the full test suite on every push.
 
-## Not yet in v0.2
+## Honest status: real vs unverified
 
-- **No real-model turn has completed in a browser yet.** A live run with a real provider key still needs to be done by hand; see `TESTING.md`. The Groq free tier (8,000 tokens per minute) still stops the turn mid-way on the Turing lecture: the button routes to the model and the retry waits out the provider's suggested delay, but the measured turn is ~59,000 tokens, so the page falls back loudly to the deterministic deck. A higher-budget provider or tier is the remaining step for a full model turn.
+Judges will test this, so plainly:
+
+- **Real and tested:** the deterministic deck pipeline (cleaning, idea slides, fact check with source-sentence links), .pptx export with three themes and speaker notes in the notes pane, ask-any-pattern generation offline (20 motifs) in preview and export, the grounded quiz button, Whisper transcription wiring, the agent network booting from the manifest, and loud fallback whenever a model call fails. The test suite is 462 unit checks and 125 end-to-end checks in headless Chromium, all passing.
+- **Unverified live:** a full model turn with a real provider key has not yet completed end to end in a browser. Automated tests use a stubbed model. The measured turn is ~59,100 tokens across 13 calls; Google AI Studio's free tier (250,000 tokens per minute) should fit it, but that run still needs to be done by hand with a real key (see `TESTING.md`). Until then, treat the model-written deck and model-composed pattern specs as wired but unproven live.
+- **Groq free tier cannot fit a turn.** At 8,000 tokens per minute against a ~59,100-token turn, it hits the limit mid-turn, retries, and the page falls back loudly to the deterministic deck. That fallback is deliberate and labelled, never passed off as model output.
+- **Pattern limit:** 20 motif shapes can be drawn. With a key the model maps a described pattern onto the closest supported motif in your colours; a truly new shape outside the set cannot be drawn yet.
+- **Whisper first use downloads ~44 MB** from Hugging Face (cached afterwards). Transcription itself stays on the device; the download is the only network request, and automated tests stub the library.
 
 ## Tests
 
@@ -124,7 +152,7 @@ Brown and cream plus baby blue. Paper `#F3E9D7`, card `#FAF6EF`, ink `#2B1D12`, 
 npm test
 ```
 
-That runs the Node suite (`node tests/run-tests.mjs`) and the Playwright end-to-end suite (`node tests/e2e.mjs`). Run them separately with `npm run test:unit` and `npm run test:e2e`. Run `npm install` first, once, for the Playwright driver (`playwright-core`).
+That runs the Node suite (`node tests/run-tests.mjs`, 462 checks) and the Playwright end-to-end suite (`node tests/e2e.mjs`, 125 checks in headless Chromium). Run them separately with `npm run test:unit` and `npm run test:e2e`. Run `npm install` first, once, for the Playwright driver (`playwright-core`).
 
 ## Commits
 
