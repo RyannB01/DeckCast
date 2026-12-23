@@ -2,9 +2,9 @@
 // State lives here. deckcast-actions.js and site.js import from this module.
 // Rendering uses textContent only, never innerHTML with user or model text.
 
-import { extractOutline, buildSlides, verifyDeck, createPptx, slugify, countWords, stripTimestamps, cleanTranscript, diagramSvg, resolveExportTheme } from "./deckcast-core.js";
+import { extractOutline, buildSlides, verifyDeck, createPptx, slugify, countWords, stripTimestamps, cleanTranscript, diagramSvg, resolveExportTheme, buildQuiz } from "./deckcast-core.js";
 import { transcribeBlob } from "./whisper.js";
-import { agentLink, hasRealModel, setModelError } from "./agent-link.js";
+import { agentLink, hasRealModel, hasUnknownProviderKey, setModelError } from "./agent-link.js";
 
 export const MAX_AUDIO_MB = 50;
 export const EXPORT_THEME_KEY = "deckcast-export-theme";
@@ -27,6 +27,7 @@ export const app = {
   deckBuilt: false,
   outlineSource: null, // "model" | "deterministic" | null: which path wrote the current outline
   recording: false,
+  quiz: [], // questions built from the current deck by makeQuiz()
   // The export theme: the visitor's last choice, remembered in localStorage.
   // Cream is the site palette and the default.
   exportTheme: resolveExportTheme(storageGet(EXPORT_THEME_KEY)),
@@ -141,6 +142,7 @@ export function setTranscript(text, source) {
   app.outline = null;
   app.outlineSource = null;
   app.slides = [];
+  app.quiz = [];
   app.deckBuilt = false;
   renderTranscript();
   renderDeck();
@@ -182,8 +184,34 @@ export function setOutline(outline) {
       if (text.length > 200) return { ok: false, reason: `A bullet on "${slideTitle.slice(0, 40)}" is longer than 200 characters.` };
       cleanBullets.push({ text, source: null });
     }
-    const notes = cleanTranscript(String(slide.notes || "").trim()).slice(0, 1000);
+    // Notes are whole sentences, never cut mid-word.
+    let notes = cleanTranscript(String(slide.notes || "").trim());
+    if (notes.length > 1000) {
+      const cut = notes.slice(0, 1000);
+      const lastStop = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+      notes = (lastStop > 200 ? cut.slice(0, lastStop + 1) : cut.slice(0, cut.lastIndexOf(" "))).trim();
+    }
     slides.push({ type, title: slideTitle, bullets: cleanBullets, notes, diagram: slide.diagram || null });
+  }
+  // Quality gate: a thin model outline (one generic bullet per slide, the
+  // second half of the lecture missing, a near-duplicate slide) is rejected
+  // with instructions, so the agent retries or Build deck falls back to the
+  // deterministic deck instead of serving a deck that sucks.
+  const contentSlides = slides.filter((sl) => sl.type === "content");
+  const thin = contentSlides.find((sl) => sl.bullets.length < 3);
+  if (thin) {
+    return { ok: false, reason: `The slide "${thin.title}" has only ${thin.bullets.length} bullet(s). Every content slide needs 3 to 5 substantive bullets covering its part of the lecture. Rewrite the outline with fuller slides and store it again.` };
+  }
+  const seenTitles = new Set();
+  for (const sl of contentSlides) {
+    const key = sl.title.toLowerCase().replace(/\s*\([^)]*\)\s*$/, "").trim();
+    if (seenTitles.has(key)) {
+      return { ok: false, reason: `Two content slides are both titled "${sl.title}". Merge near-duplicate slides and cover the rest of the lecture instead, then store the outline again.` };
+    }
+    seenTitles.add(key);
+  }
+  if (countWords(app.transcript) >= 800 && contentSlides.length < 4) {
+    return { ok: false, reason: `This is a long lecture but the outline has only ${contentSlides.length} content slide(s). Cover the full lecture arc with at least 4 content slides, 3 to 5 bullets each, then store the outline again.` };
   }
   app.outline = { title: cleanTranscript(title), slides };
   app.outlineSource = "model";
@@ -231,6 +259,9 @@ export function buildPathText() {
   }
   if (agentLink.modelError) {
     return `The last model call failed (${agentLink.modelError}). Build deck will try the model again, and fall back to the deterministic deck if it fails.`;
+  }
+  if (hasUnknownProviderKey()) {
+    return "The page can't tell which provider your saved key is for, so Build deck builds the deck deterministically from the transcript. Pick your provider in AI model settings so the key runs against its own model.";
   }
   if (!hasRealModel()) {
     return "No AI provider key is set, so Build deck builds the deck deterministically from the transcript. Add a key in AI model settings to have the model rewrite the lecture into slides.";
@@ -364,6 +395,7 @@ export function clearTranscript() {
   if (input) input.value = "";
   renderTranscript();
   renderDeck();
+  renderQuiz();
   return { ok: true };
 }
 
@@ -466,6 +498,88 @@ function renderDeck() {
       card.appendChild(notes);
     }
     container.appendChild(card);
+  });
+}
+
+
+// ---- Quiz from the deck ------------------------------------------------------
+// Deterministic, no model needed: buildQuiz turns the current slides into
+// multiple-choice questions whose options are all real deck bullets. The
+// model-path quiz peer network still exists for chat; this button is the
+// path that works without a key.
+export function makeQuiz() {
+  if (!app.slides.length) {
+    return { ok: false, reason: "There is no deck yet. Build the deck first, then make a quiz from it." };
+  }
+  app.quiz = buildQuiz(app.slides);
+  renderQuiz();
+  if (!app.quiz.length) {
+    return { ok: false, reason: "This deck is too small for a quiz. A longer lecture gives enough slides to build questions from." };
+  }
+  return { ok: true, questionCount: app.quiz.length, message: `Quiz ready: ${app.quiz.length} questions from your deck. Pick an answer for each, then check.` };
+}
+
+export function checkQuiz(answers) {
+  const results = app.quiz.map((q, i) => ({
+    correct: answers && answers[i] === q.answerIndex,
+    answerIndex: q.answerIndex,
+    slideTitle: q.slideTitle,
+  }));
+  return { ok: true, score: results.filter((r) => r.correct).length, total: app.quiz.length, results };
+}
+
+function renderQuiz() {
+  const container = el("quiz-container");
+  const checkButton = el("check-quiz");
+  if (!container) return;
+  clearNode(container);
+  if (checkButton) checkButton.hidden = !app.quiz.length;
+  app.quiz.forEach((q, qi) => {
+    const block = document.createElement("fieldset");
+    block.className = "quiz-question";
+    const legend = document.createElement("legend");
+    legend.textContent = `${qi + 1}. ${q.question}`;
+    block.appendChild(legend);
+    q.options.forEach((option, oi) => {
+      const label = document.createElement("label");
+      label.className = "quiz-option";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = `quiz-q${qi}`;
+      input.value = String(oi);
+      label.append(input, document.createTextNode(` ${option}`));
+      block.appendChild(label);
+    });
+    const feedback = document.createElement("p");
+    feedback.className = "quiz-feedback";
+    feedback.id = `quiz-feedback-${qi}`;
+    block.appendChild(feedback);
+    container.appendChild(block);
+  });
+}
+
+function wireQuiz() {
+  const makeButton = el("make-quiz");
+  const checkButton = el("check-quiz");
+  if (!makeButton || !checkButton) return;
+  makeButton.addEventListener("click", () => {
+    const result = makeQuiz();
+    setStatus(el("quiz-status"), result.ok ? result.message : result.reason, result.ok ? "success" : "error");
+  });
+  checkButton.addEventListener("click", () => {
+    const answers = app.quiz.map((q, qi) => {
+      const picked = document.querySelector(`input[name="quiz-q${qi}"]:checked`);
+      return picked ? Number(picked.value) : -1;
+    });
+    const result = checkQuiz(answers);
+    result.results.forEach((r, qi) => {
+      const feedback = el(`quiz-feedback-${qi}`);
+      if (!feedback) return;
+      feedback.textContent = r.correct
+        ? "Correct."
+        : `Not quite. The right answer is option ${r.answerIndex + 1}, from the slide "${r.slideTitle}".`;
+    });
+    setStatus(el("quiz-status"), `You scored ${result.score} of ${result.total}.`, result.score === result.total ? "success" : "info");
   });
 }
 
@@ -746,6 +860,7 @@ function wireMenu() {
 // ---- Wiring ------------------------------------------------------------------
 function wire() {
   wireMenu();
+  wireQuiz();
   const titleInput = el("lecture-title");
   if (titleInput) {
     titleInput.addEventListener("input", () => { app.title = titleInput.value.trim(); });

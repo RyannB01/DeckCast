@@ -19,6 +19,8 @@ import {
   saveTabByokSetup,
   selectByokProfile,
   upsertByokProfile,
+  API_KEY_PROVIDERS,
+  providerForApiKey,
 } from "./byok.js";
 import { effectiveModel, isPlaceholderModel, normalizeModelName } from "./model.js";
 import { normalizePresentation } from "./cruse.js";
@@ -28,48 +30,7 @@ import { reviewActions } from "./action-transport.js";
 
 export const AI_MODEL_SETTINGS_LABEL = "AI model settings";
 export const API_KEY_HELP_URL = "https://ai.google.dev/gemini-api/docs/api-key";
-export const API_KEY_PROVIDERS = [
-  {
-    name: "Google AI Studio",
-    keyUrl: "https://aistudio.google.com/apikey",
-    router: "https://generativelanguage.googleapis.com/v1beta/openai",
-    model: "gemini-3.8-flash",
-    keyPrefixes: ["AIza"],
-    accessNote: "Free tier",
-  },
-  {
-    name: "Groq",
-    keyUrl: "https://console.groq.com/keys",
-    router: "https://api.groq.com/openai/v1",
-    model: "openai/gpt-oss-120b",
-    keyPrefixes: ["gsk_"],
-    accessNote: "Free tier",
-  },
-  {
-    name: "OpenAI",
-    keyUrl: "https://platform.openai.com/api-keys",
-    router: "https://api.openai.com/v1",
-    model: "gpt-5.5",
-    keyPrefixes: ["sk-proj-", "sk-svcacct-"],
-    accessNote: "Billing may be required",
-  },
-  {
-    name: "Anthropic",
-    keyUrl: "https://console.anthropic.com/settings/keys",
-    router: "https://api.anthropic.com/v1",
-    model: "claude-sonnet-4-6",
-    keyPrefixes: ["sk-ant-"],
-    accessNote: "Billing may be required",
-  },
-];
-
-export function providerForApiKey(apiKey) {
-  const key = String(apiKey || "").trim();
-  for (const provider of API_KEY_PROVIDERS) {
-    if (provider.keyPrefixes.some((prefix) => key.startsWith(prefix))) return provider;
-  }
-  return null;
-}
+export { API_KEY_PROVIDERS, providerForApiKey };
 
 const BASE_CSS = PRESENTATION_CSS + `
 /* Legacy themes get two resizable panes side by side. Composed themes provide
@@ -176,7 +137,7 @@ fieldset.ns-w-row{min-width:0;margin:0;padding:0;border:0}
 .ns-llmbadge.pending{background:#e0f2fe;color:#075985;border:1px solid #38bdf8}
 .ns-llmbadge.error{background:#fee2e2;color:#991b1b;border:1px solid #ef4444}
 .ns-chat{display:flex;flex-direction:column;border:1px solid var(--ns-border,#e2e2e2);border-radius:10px;overflow:hidden;min-height:0}
-.ns-msgs{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.ns-msgs{flex:1;overflow:auto;max-height:62vh;min-height:240px;padding:12px;display:flex;flex-direction:column;gap:10px}
 .ns-msg{max-width:85%;padding:8px 12px;border-radius:var(--ns-radius,12px);white-space:pre-wrap;line-height:1.4}
 .ns-msg.user{align-self:flex-end;background:var(--ns-user-bg,var(--ns-primary,#2563eb));color:var(--ns-user-fg,#fff)}
 .ns-msg.bot{align-self:flex-start;background:var(--ns-msgbg,#f1f3f5)}
@@ -426,6 +387,23 @@ export function mountApp(root, { engine, trace, manifest }) {
 
   renderNodes(nodesEl, net, new Set());
 
+  // Stick-to-bottom: the chat follows new messages and streaming updates
+  // while the visitor is at (or near) the bottom, and stops following when
+  // they deliberately scroll up to read history. Sending a message re-pins.
+  let chatPinned = true;
+  const scrollChatToBottom = (force = false) => {
+    if (force) chatPinned = true;
+    if (!chatPinned) return;
+    requestAnimationFrame(() => { msgs.scrollTop = msgs.scrollHeight; });
+  };
+  msgs.addEventListener("scroll", () => {
+    chatPinned = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
+  }, { passive: true });
+  if (typeof MutationObserver !== "undefined") {
+    new MutationObserver(() => scrollChatToBottom())
+      .observe(msgs, { childList: true, subtree: true, characterData: true });
+  }
+
   // --- trace rendering -------------------------------------------------------
   const activeOrigins = new Set();
   const activeAgents = new Set();
@@ -509,7 +487,7 @@ export function mountApp(root, { engine, trace, manifest }) {
       }
       turnStatus.dataset.statusType = event.type;
       turnStatus.querySelector(".ns-turn-status-text").textContent = text;
-      msgs.scrollTop = msgs.scrollHeight;
+      scrollChatToBottom();
     },
     hide() {
       turnStatus?.remove();
@@ -529,7 +507,7 @@ export function mountApp(root, { engine, trace, manifest }) {
     inputBar.dataset.turnActive = String(active);
     inputBar.classList.toggle("ns-steering-active", active);
     sendBtn.classList.toggle("ns-send-steering", active);
-    sendBtn.textContent = active ? "Update" : "Send";
+    sendBtn.textContent = "Send";
     sendBtn.title = active ? "Add guidance to the running turn" : "Send a new request";
     input.placeholder = active ? "Add guidance while the agents work…" : idlePlaceholder;
     newChatBtn.disabled = active;
@@ -555,7 +533,9 @@ export function mountApp(root, { engine, trace, manifest }) {
     if (!text || activeTurnStream) return false;
     if (!await validateConfiguredModel()) return false;
     input.value = "";
+    chatPinned = true;
     addBubble(msgs, "user", text);
+    scrollChatToBottom(true);
     currentBot = null;
     const stream = engine.streamTurn(text, { interaction, slyData: { backend_token: "demo-customer-token-123" } });
     activeTurnStream = stream;
@@ -575,7 +555,7 @@ export function mountApp(root, { engine, trace, manifest }) {
       renderMarkdown(currentBot, clean);
       if (!clean) currentBot.remove();
       renderPresentation(msgs, result.presentation, runUserTurn, result.turnId);
-      requestAnimationFrame(() => { msgs.scrollTop = msgs.scrollHeight; });
+      scrollChatToBottom();
     } catch (err) {
       turnStatusController.clear();
       addBubble(msgs, "bot", err.message);
@@ -596,7 +576,7 @@ export function mountApp(root, { engine, trace, manifest }) {
       const bubble = addBubble(msgs, "user", text);
       bubble.classList.add("ns-steering-message");
       bubble.dataset.inputKind = "steering";
-      msgs.scrollTop = msgs.scrollHeight;
+      scrollChatToBottom(true);
       return true;
     }
     return runUserTurn(text);
@@ -1269,6 +1249,21 @@ export function mountApp(root, { engine, trace, manifest }) {
       setProfileHint("API key is required. Paste your key above to continue.", "warn");
       root.querySelector(".ns-settings").open = true;
       keyEl.focus();
+      return;
+    }
+    // An unrecognised key must not silently run against this site's default
+    // provider and model: that pairing sends the key to the wrong provider
+    // and labels the wrong model as verified. It may only be saved with an
+    // explicit Provider URL and model the visitor chose themselves.
+    const router = routerEl.value.trim();
+    const explicitCustom = router && !isMockRouter(router)
+      && resolveByokRouter(router) !== resolveByokRouter(byokRouter || "")
+      && !!model;
+    if (!providerForApiKey(key) && !explicitCustom) {
+      setProfileHint("The page can't tell which provider this key is for, so it will not run it against this site's default model. Pick your provider above, or enter its Provider URL and model in Advanced settings, then select Save and start.", "warn");
+      root.querySelector(".ns-settings").open = true;
+      root.querySelector(".ns-settings-advanced").open = true;
+      routerEl.focus();
       return;
     }
     if (!await validateConfiguredModel(false)) return;

@@ -770,7 +770,7 @@ export function buildSummaryBullets(contentSlides) {
 // Build an outline from a transcript. Returns { title, slides } where each slide is
 // { type: "title" | "content" | "diagram" | "summary", title, bullets: [{ text, source }], notes }.
 // Slides are built per IDEA, not per sentence chunk: each idea gets a title
-// that names it and 2-4 short cleaned bullets. Transcript detail lives in
+// that names it and 3-5 short cleaned bullets. Transcript detail lives in
 // speaker notes, not on the slides. Diagram slides carry a diagram object
 // instead of bullets; every diagram element keeps its source sentence for
 // the fact checker.
@@ -820,14 +820,24 @@ export function extractOutline(transcript, title) {
     }
     cleanTitle = topicPhrase ? (/introduction/i.test(firstText) ? `${topicPhrase}: Introduction` : topicPhrase) : "Untitled lecture";
   }
-  const notesForSegment = (seg) => truncateAtWord(seg.sentences.join(" "), 500);
+  // Speaker notes are whole sentences: fill up to the budget sentence by
+  // sentence so a note never ends mid-word or with an ellipsis.
+  const notesForSegment = (seg) => {
+    let notes = "";
+    for (const sentence of seg.sentences) {
+      if (notes && notes.length + 1 + sentence.length > 700) break;
+      notes = notes ? `${notes} ${sentence}` : sentence;
+      if (notes.length >= 500) break;
+    }
+    return notes;
+  };
   const slides = [{
     type: "title",
     title: cleanTitle,
     bullets: [],
-    notes: isIntro ? notesForSegment(first) : truncateAtWord(sentences[0], 220),
+    notes: isIntro ? notesForSegment(first) : sentences[0],
   }];
-  // One slide per idea: a title naming the idea, 2-4 short cleaned bullets
+  // One slide per idea: a title naming the idea, 3-5 short cleaned bullets
   // from its key sentences, and the idea's full text as speaker notes.
   for (const seg of ideaSegments) {
     const segSets = seg.sentences.map((s) => new Set(contentWords(s)));
@@ -847,9 +857,9 @@ export function extractOutline(transcript, title) {
     const covered = new Set();
     const picked = [];
     const keywords = titleKeywords(titleForIdea(seg, segments));
-    // Pick eight candidates: a pick can still be dropped later as a fragment,
+    // Pick ten candidates: a pick can still be dropped later as a fragment,
     // as too short, or as garbled, so the slide is not starved when one is.
-    while (picked.length < 8 && pool.length) {
+    while (picked.length < 10 && pool.length) {
       let bestIdx = 0;
       let bestScore = -1;
       pool.forEach((s, k) => {
@@ -876,7 +886,7 @@ export function extractOutline(transcript, title) {
       if (seen.has(sig)) continue;
       seen.add(sig);
       bullets.push({ text, source: k.index });
-      if (bullets.length >= 4) break;
+      if (bullets.length >= 5) break;
     }
     bullets.sort((a, b) => a.source - b.source);
     if (!bullets.length) continue;
@@ -1017,6 +1027,56 @@ export function verifyDeck(transcript, slides) {
   return { ok: failed.length === 0, checked, failed };
 }
 
+// Deterministic quiz from the generated deck. No model and no invented
+// facts: every option is a real bullet from the deck, the correct option is
+// a bullet from the slide the question names, and the three distractors are
+// bullets from other slides. Works the same on a deterministic deck and a
+// model-written deck, because both end up as the same slide data. Returns
+// [] when the deck has too few distinct bullets to build honest questions.
+// Each question: { question, options[4], answerIndex, slideTitle, explanation }.
+export function buildQuiz(slides, maxQuestions = 5) {
+  const usable = (slides || []).filter(
+    (s) => (s.type === "content" || s.type === "summary") && (s.bullets || []).some((b) => b.text && b.text.trim()),
+  );
+  const seen = new Set();
+  const pool = [];
+  for (const slide of usable) {
+    for (const bullet of slide.bullets || []) {
+      const text = String(bullet.text || "").trim();
+      const key = text.toLowerCase();
+      if (text && !seen.has(key)) {
+        seen.add(key);
+        pool.push({ text, slideTitle: slide.title });
+      }
+    }
+  }
+  if (pool.length < 4) return [];
+  const questions = [];
+  for (const slide of usable) {
+    if (questions.length >= maxQuestions) break;
+    const correct = (slide.bullets || []).map((b) => String(b.text || "").trim()).find(Boolean);
+    if (!correct) continue;
+    // Distractors: bullets from other slides, taken in a fixed rotation so
+    // the same deck always yields the same quiz (no randomness to test).
+    const others = pool.filter((p) => p.slideTitle !== slide.title && p.text !== correct);
+    if (others.length < 3) continue;
+    const start = (questions.length * 3) % others.length;
+    const distractors = [0, 1, 2].map((i) => others[(start + i) % others.length].text);
+    if (new Set(distractors).size < 3) continue;
+    const options = [...distractors];
+    const answerIndex = questions.length % 4;
+    options.splice(answerIndex, 0, correct);
+    questions.push({
+      question: `Which statement belongs to the slide "${slide.title}"?`,
+      options,
+      answerIndex,
+      slideTitle: slide.title,
+      explanation: slide.notes ? String(slide.notes).trim() : correct,
+    });
+  }
+  return questions;
+}
+
 export function slugify(title) {
   const slug = String(title || "")
     .toLowerCase()
@@ -1049,13 +1109,13 @@ export function createPptx(PptxGenJSClass, slides, title, themeName = "cream") {
   const BORDER = t.border;
   for (const slide of slides) {
     const s = pptx.addSlide();
+    // Speaker notes go in the PowerPoint notes pane, not printed on the
+    // slide face: the audience sees the bullets, the presenter sees these.
+    if (slide.notes) s.addNotes(slide.notes);
     s.background = { color: slide.type === "title" ? CREAM : CARD };
     s.addShape("rect", { x: 0, y: 0, w: 13.33, h: 0.12, fill: { color: BLUE } });
     if (slide.type === "title") {
       s.addText(slide.title, { x: 0.8, y: 2.4, w: 11.73, h: 1.4, fontSize: 40, bold: true, color: INK, align: "center" });
-      if (slide.notes) {
-        s.addText(slide.notes, { x: 1.8, y: 4.0, w: 9.73, h: 1.0, fontSize: 16, color: MUTED, align: "center" });
-      }
       s.addText("Made with DeckCast", { x: 0.8, y: 6.6, w: 11.73, h: 0.4, fontSize: 12, color: MUTED, align: "center" });
       continue;
     }
@@ -1075,9 +1135,6 @@ export function createPptx(PptxGenJSClass, slides, title, themeName = "cream") {
           s.addText("→", { x: x + boxW, y: 3.1, w: gap, h: 0.6, fontSize: 24, color: MUTED, align: "center" });
         }
       });
-      if (slide.notes) {
-        s.addText(slide.notes, { x: 0.8, y: 6.4, w: 11.73, h: 0.6, fontSize: 12, color: MUTED, italic: true });
-      }
       continue;
     }
     if (slide.diagram && slide.diagram.kind === "bars") {
@@ -1097,9 +1154,6 @@ export function createPptx(PptxGenJSClass, slides, title, themeName = "cream") {
         s.addText(String(bar.value), { x: x - 0.4, y: baseY - h - 0.45, w: barW + 0.8, h: 0.4, fontSize: 16, bold: true, color: INK, align: "center" });
         s.addText(bar.label, { x: x - 0.4, y: baseY + 0.15, w: barW + 0.8, h: 0.6, fontSize: 13, color: MUTED, align: "center" });
       });
-      if (slide.notes) {
-        s.addText(slide.notes, { x: 0.8, y: 6.4, w: 11.73, h: 0.6, fontSize: 12, color: MUTED, italic: true });
-      }
       continue;
     }
     const paras = (slide.bullets || []).map((b, i) => ({
@@ -1108,9 +1162,6 @@ export function createPptx(PptxGenJSClass, slides, title, themeName = "cream") {
     }));
     if (paras.length) {
       s.addText(paras, { x: 0.8, y: 1.6, w: 11.73, h: 4.6, valign: "top" });
-    }
-    if (slide.notes) {
-      s.addText(slide.notes, { x: 0.8, y: 6.4, w: 11.73, h: 0.6, fontSize: 12, color: MUTED, italic: true });
     }
   }
   return pptx;

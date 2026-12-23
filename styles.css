@@ -484,3 +484,9 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 4px; }
   html { scroll-behavior: auto; }
   .slide-card { animation: none; }
 }
+
+/* Quiz from the deck */
+.quiz-question { border: 1px solid var(--border, #E3D9CB); border-radius: 8px; margin: 12px 0; padding: 12px 16px; }
+.quiz-question legend { font-weight: 600; padding: 0 4px; }
+.quiz-option { display: block; margin: 8px 0; cursor: pointer; }
+.quiz-feedback { font-size: 14px; margin: 8px 0 0; min-height: 1em; }

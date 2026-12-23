@@ -42,7 +42,7 @@ export function registerActions(actions) {
   });
   actions.register({
     name: "set_outline",
-    description: "Store a model-written outline on the page: title slide, content slides with one idea each, and a summary slide. Each content slide has a real title naming the idea, 2 to 4 short bullets, and transcript detail in the speaker notes. Every bullet is one complete sentence in correct grammar. The summary restates the takeaways in your own words, one per idea, never copied from another bullet. Every bullet is checked against the transcript afterwards, so write only what the lecture says.",
+    description: "Store a model-written outline on the page: title slide, content slides with one idea each, and a summary slide. Each content slide has a real title naming the idea, 3 to 5 substantive bullets, and transcript detail in the speaker notes. Every bullet is one complete sentence in correct grammar. The summary restates the takeaways in your own words, one per idea, never copied from another bullet. Every bullet is checked against the transcript afterwards, so write only what the lecture says.",
     effect: "write",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["title", "slides"],
@@ -56,7 +56,7 @@ export function registerActions(actions) {
               type: { type: "string", enum: ["title", "content", "summary", "diagram"], description: "Slide kind." },
               title: { type: "string", minLength: 1, maxLength: 80, description: "A real title naming the idea, never a sentence fragment." },
               bullets: {
-                type: "array", maxItems: 5, description: "Short bullets in your own words, 0 to 5 per slide.",
+                type: "array", maxItems: 5, description: "Short bullets in your own words, 3 to 5 per content slide, covering the full lecture.",
                 items: {
                   type: "object", additionalProperties: false, required: ["text"],
                   properties: { text: { type: "string", minLength: 1, maxLength: 200, description: "One short bullet, in the lecturer's meaning but not their verbatim words." } },

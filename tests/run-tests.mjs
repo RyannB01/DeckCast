@@ -28,6 +28,7 @@ import {
   numberAppearsIn,
   PPTX_THEMES,
   resolveExportTheme,
+  buildQuiz,
 } from "../deckcast-core.js";
 import {
   estimateTranscribeMs,
@@ -37,10 +38,11 @@ import {
   clearTranscriberOverride,
   transcribeBlob,
 } from "../whisper.js";
-import { pptxSlideXml } from "./pptx-zip.mjs";
+import { pptxSlideXml, pptxMembers } from "./pptx-zip.mjs";
 import { stubModelOutline } from "./stub-model.mjs";
 import { LlmClient, retryAfterMs, LLM_429_MAX_RETRIES } from "../runtime/llm.js";
-import { agentLink, setAgentEngine, setModelVerified, setModelError, resetAgentLink, hasRealModel } from "../agent-link.js";
+import { agentLink, setAgentEngine, setModelVerified, setModelError, resetAgentLink, hasRealModel, hasUnknownProviderKey } from "../agent-link.js";
+import { providerForApiKey } from "../runtime/byok.js";
 import { registerActions } from "../deckcast-actions.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -179,7 +181,7 @@ check("Turing slide text has no filler words", !/\b(uh|um|uhm|hmm|okay\?|you kno
 check("Turing content bullets are short, not verbatim chunks", turingContent.flatMap((s) => s.bullets || []).every((b) => b.text.length <= 120), `longest: ${Math.max(...turingContent.flatMap((s) => s.bullets || []).map((b) => b.text.length))}`);
 check("Turing summary bullets fit the outline limit", turingSlides.find((s) => s.type === "summary").bullets.every((b) => b.text.length <= 200));
 check("Turing bullets are not sentence fragments", turingSlides.flatMap((s) => s.bullets || []).every((b) => !isFragmentBullet(b.text)));
-check("Turing content slides have 2 to 4 bullets", turingContent.every((s) => s.bullets.length >= 2 && s.bullets.length <= 4), turingContent.map((s) => s.bullets.length).join(","));
+check("Turing content slides have 3 to 5 bullets", turingContent.every((s) => s.bullets.length >= 3 && s.bullets.length <= 5), turingContent.map((s) => s.bullets.length).join(","));
 const turingFull = turingSlides.flatMap((s) => [s.title, ...(s.bullets || []).map((b) => b.text), s.notes || ""]).join(" ").toLowerCase();
 check("Turing deck covers all six ideas", ["hierarchy", "alphabet", "tape operations", "control", "halting", "formal definition"].every((idea) => turingFull.includes(idea)) && (turingFull.includes("7-tuple") || turingFull.includes("seven tuple")));
 check("Turing deck mentions the tape operations", ["read", "write", "move"].every((w) => turingFull.includes(w)));
@@ -535,7 +537,7 @@ const modelOutline = {
   title: "Photosynthesis",
   slides: [
     { type: "title", title: "Photosynthesis", bullets: [], notes: "Intro." },
-    { type: "content", title: "The light reactions", bullets: [{ text: "Light splits water and releases oxygen" }, { text: "Energy is stored as ATP and NADPH" }], notes: "Detail from the lecture." },
+    { type: "content", title: "The light reactions", bullets: [{ text: "Light splits water and releases oxygen" }, { text: "Energy is stored as ATP and NADPH" }, { text: "The reactions run on the thylakoid membranes" }], notes: "Detail from the lecture." },
     { type: "summary", title: "Summary", bullets: [{ text: "Plants turn light into chemical energy" }], notes: "" },
   ],
 };
@@ -873,6 +875,93 @@ check("setExportTheme falls back to cream for an unknown name", setExportTheme("
 check("export theme picker is in the page", readFileSync(path.join(ROOT, "index.html"), "utf8").includes('id="export-theme"'));
 check("export theme picker offers all three themes", ["cream", "light", "dark"].every((t) => readFileSync(path.join(ROOT, "index.html"), "utf8").includes(`value="${t}"`)));
 check("stylesheet themes the preview cards per export theme", css.includes('[data-export-theme="dark"]') && css.includes('[data-export-theme="light"]') && css.includes("--slide-bg"));
+
+
+// ---- 14. Quiz from the deck and PPTX speaker notes ---------------------------
+// The deterministic quiz: options are real deck bullets, the correct one
+// belongs to the named slide, and the same deck yields the same quiz.
+const quiz = buildQuiz(slides);
+check("quiz builds questions from the sample deck", quiz.length >= 3, `got ${quiz.length}`);
+check("every quiz question has four distinct options", quiz.every((q) => q.options.length === 4 && new Set(q.options).size === 4));
+const allBulletTexts = new Set(slides.flatMap((sl) => (sl.bullets || []).map((b) => b.text)));
+check("every quiz option is a real deck bullet", quiz.every((q) => q.options.every((o) => allBulletTexts.has(o))));
+check("quiz answer belongs to the named slide", quiz.every((q) => {
+  const slide = slides.find((sl) => sl.title === q.slideTitle);
+  return slide && (slide.bullets || []).some((b) => b.text === q.options[q.answerIndex]);
+}));
+check("quiz is deterministic", JSON.stringify(buildQuiz(slides)) === JSON.stringify(quiz));
+check("quiz from a tiny deck is empty, not invented", buildQuiz([{ type: "content", title: "Only", bullets: [{ text: "One bullet" }], notes: "" }]).length === 0);
+check("quiz button is in the page", readFileSync(path.join(ROOT, "index.html"), "utf8").includes('id="make-quiz"'));
+// PPTX: one exported slide per deck slide, and speaker notes land in the
+// PowerPoint notes pane (ppt/notesSlides/), not printed on the slide face.
+const notesDeck = [
+  { type: "title", title: "Notes check", bullets: [], notes: "Title speaker note.", diagram: null },
+  { type: "content", title: "Content", bullets: [{ text: "A bullet", source: 0 }], notes: "Content speaker note.", diagram: null },
+  { type: "summary", title: "Summary", bullets: [{ text: "Takeaway", source: 0 }], notes: "", diagram: null },
+];
+const notesB64 = await createPptx(pptxSandbox.PptxGenJS, notesDeck, "Notes check").write({ outputType: "base64" });
+const members = pptxMembers(notesB64);
+check("pptx slide count matches the deck", members.filter((m) => /^ppt\/slides\/slide\d+\.xml$/.test(m.name)).length === notesDeck.length);
+const notesXml = members.filter((m) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(m.name)).map((m) => m.text).join("\n");
+check("speaker notes are in the pptx notes pane", notesXml.includes("Title speaker note.") && notesXml.includes("Content speaker note."));
+check("speaker notes are not printed on the slide face", !pptxSlideXml(notesB64).includes("speaker note"));
+
+// ---- 15. Live-run bugs, 23 Dec: provider detection, deck quality, chat UI ---
+// Ryann pasted a Google AI Studio key (new "AQ." format); the page could not
+// tell the provider, kept the site default model label, and produced a thin
+// 6-slide one-bullet deck. These checks pin all four fixes.
+check("AIza key detects Google AI Studio", providerForApiKey("AIzaSyExampleKeyForTestOnly1234567890")?.name === "Google AI Studio");
+check("AQ. key detects Google AI Studio", providerForApiKey("AQ.ExampleKeyForTestOnly1234567890")?.name === "Google AI Studio");
+check("AQ. key binds the Gemini model and router", providerForApiKey("AQ.ExampleKeyForTestOnly")?.model === "gemini-3.8-flash" && providerForApiKey("AQ.ExampleKeyForTestOnly")?.router.includes("generativelanguage.googleapis.com"));
+check("gsk_ key detects Groq", providerForApiKey("gsk_ExampleKeyForTestOnly")?.name === "Groq");
+check("sk-proj- key detects OpenAI", providerForApiKey("sk-proj-ExampleKeyForTestOnly")?.name === "OpenAI");
+check("sk- key detects OpenAI", providerForApiKey("sk-ExampleKeyForTestOnly")?.name === "OpenAI");
+check("sk-ant- key detects Anthropic, not OpenAI", providerForApiKey("sk-ant-ExampleKeyForTestOnly")?.name === "Anthropic");
+check("unknown key detects no provider", providerForApiKey("zz-ExampleKeyForTestOnly") === null && providerForApiKey("") === null);
+// An unknown-provider key with no explicit model must not run against the
+// site default, and the build path must say so instead of naming a model.
+setAgentEngine({ mockLLM: false, byokKey: "zz-ExampleKeyForTestOnly" });
+check("unknown-provider key is not a real model config", hasRealModel() === false && hasUnknownProviderKey() === true);
+check("build path names the unknown provider plainly", buildPathText().includes("can't tell which provider") && !buildPathText().includes("Model verified"));
+setAgentEngine({ mockLLM: false, byokKey: "zz-ExampleKeyForTestOnly", modelOverride: "some-model" });
+check("unknown key with an explicit model may run", hasRealModel() === true && hasUnknownProviderKey() === false);
+resetAgentLink();
+
+// His exact lecture (tm1): full arc, 3-5 bullets per content slide, notes
+// that end on a complete sentence, no near-duplicate slides.
+const tm1 = readFileSync(path.join(ROOT, "tests", "tm1-lecture.txt"), "utf8");
+const tm1Outline = extractOutline(tm1, "tm1");
+const tm1Content = tm1Outline.slides.filter((sl) => sl.type === "content");
+check("tm1 deck has at least 5 content slides", tm1Content.length >= 5, tm1Content.map((sl) => sl.title).join(" | "));
+check("tm1 content slides have 3 to 5 bullets", tm1Content.every((sl) => sl.bullets.length >= 3 && sl.bullets.length <= 5), tm1Content.map((sl) => sl.bullets.length).join(","));
+const tm1Text = tm1Outline.slides.flatMap((sl) => [sl.title, ...sl.bullets.map((b) => b.text)]).join(" ").toLowerCase();
+check("tm1 deck covers the full lecture arc", ["tape", "blank", "accept", "reject", "transition"].every((w) => tm1Text.includes(w)) && (tm1Text.includes("seven tuple") || tm1Text.includes("7-tuple") || tm1Text.includes("formal definition")), tm1Text.slice(0, 200));
+check("tm1 notes end on complete sentences, never truncated", tm1Outline.slides.every((sl) => !sl.notes || /[.!?]$/.test(sl.notes.trim())) && tm1Outline.slides.every((sl) => !(sl.notes || "").includes("...")));
+check("tm1 has no near-duplicate slide titles", new Set(tm1Content.map((sl) => sl.title.toLowerCase().replace(/\s*\([^)]*\)\s*$/, ""))).size === tm1Content.length);
+// The thin model deck he actually got is now rejected with instructions.
+setTranscript(tm1, "paste");
+const thinOutline = { title: "Turing Machines", slides: [
+  { type: "title", title: "Turing Machines", bullets: [], notes: "" },
+  { type: "content", title: "Finite State Machines", bullets: [{ text: "Finite automata process input strings with limited memory" }], notes: "" },
+  { type: "content", title: "Turing Machines (Deeper)", bullets: [{ text: "Turing machine extends computation with an unbounded tape" }], notes: "The next thing is called as a final Turing machin" },
+  { type: "summary", title: "Summary", bullets: [{ text: "Hierarchy of models" }], notes: "" },
+]};
+const thinResult = setOutline(thinOutline);
+check("setOutline rejects a one-bullet model deck", thinResult.ok === false && /3 to 5/.test(thinResult.reason), thinResult.reason);
+const dupOutline = { title: "Turing Machines", slides: [
+  { type: "title", title: "Turing Machines", bullets: [], notes: "" },
+  { type: "content", title: "Turing Machines", bullets: [{ text: "A tape holds the input string" }, { text: "The blank symbol fills the tape" }, { text: "The head moves one cell at a time" }], notes: "" },
+  { type: "content", title: "Turing Machines (Deeper)", bullets: [{ text: "A computation can halt and accept" }, { text: "A computation can halt and reject" }, { text: "A computation can loop forever" }], notes: "" },
+  { type: "summary", title: "Summary", bullets: [{ text: "Hierarchy of models" }], notes: "" },
+]};
+check("setOutline rejects near-duplicate slides", setOutline(dupOutline).ok === false);
+clearTranscript();
+// Chat UI: the send button is never labelled Update, and the chat sticks to
+// the bottom without hijacking a deliberate scroll up.
+const uiSource = readFileSync(path.join(ROOT, "runtime", "ui.js"), "utf8");
+check("chat send button is never labelled Update", !uiSource.includes('? "Update" : "Send"') && uiSource.includes('sendBtn.textContent = "Send"'));
+check("chat sticks to bottom with scroll-up respect", uiSource.includes("chatPinned") && uiSource.includes("MutationObserver") && uiSource.includes("max-height:62vh"));
+
 
 console.log(`\n${passed} passed, ${failed} failed.`);
 process.exit(failed ? 1 : 0);

@@ -305,6 +305,30 @@ export async function pipeline(task, model, options) {
   check("Turing summary copies no content bullet", turingDeck.summaryBullets.every((b) => !turingDeck.contentBullets.includes(b)));
   check("Turing summary is labelled with each idea title", ["The hierarchy", "The tape and its alphabet", "Tape operations", "Control and halting", "Formal definition"].every((t) => turingDeck.summaryBullets.some((b) => b.startsWith(t))));
 
+  // ---- 6c2. Quiz from the deck: deterministic, grounded, answerable ----
+  await page.click("#make-quiz");
+  await page.waitForSelector(".quiz-question", { timeout: 5000 });
+  const quizInfo = await page.evaluate(() => ({
+    questions: document.querySelectorAll(".quiz-question").length,
+    optionsPerQuestion: [...document.querySelectorAll(".quiz-question")].map((q) => q.querySelectorAll("input[type=radio]").length),
+    status: document.getElementById("quiz-status").textContent,
+  }));
+  check("quiz builds questions from the deck in the page", quizInfo.questions >= 3, `${quizInfo.questions} questions`);
+  check("every quiz question offers four options", quizInfo.optionsPerQuestion.every((n) => n === 4));
+  check("quiz status reports the question count", quizInfo.status.includes("Quiz ready"));
+  // Answer every question with the first option and check: a score line and
+  // per-question feedback must appear either way.
+  await page.evaluate(() => {
+    document.querySelectorAll(".quiz-question").forEach((q) => { q.querySelector("input[type=radio]").checked = true; });
+  });
+  await page.click("#check-quiz");
+  const quizResult = await page.evaluate(() => ({
+    status: document.getElementById("quiz-status").textContent,
+    feedback: [...document.querySelectorAll(".quiz-feedback")].map((f) => f.textContent),
+  }));
+  check("checking the quiz reports a score", /You scored \d+ of \d+/.test(quizResult.status), quizResult.status);
+  check("every quiz question gets feedback", quizResult.feedback.length === quizInfo.questions && quizResult.feedback.every((f) => f.length > 0));
+
   // ---- 6d. Build deck routing: the button uses the model when one is set ----
   // In demo mode (no key) the Build deck area says so plainly and the button
   // builds deterministically. With a stubbed real model injected through the
@@ -324,7 +348,7 @@ export async function pipeline(task, model, options) {
     const { stubModelOutline } = await import("/tests/stub-model.mjs");
     setAgentEngine({
       mockLLM: false,
-      byokKey: "stub-key-for-tests",
+      byokKey: "gsk_stub_key_for_tests",
       runTurn: async () => { deck.setOutline(stubModelOutline(turingText, "Turing Machines - Introduction")); },
     });
     deck.updateBuildPathStatus();
@@ -338,7 +362,7 @@ export async function pipeline(task, model, options) {
     const { setAgentEngine } = await import("/agent-link.js");
     setAgentEngine({
       mockLLM: false,
-      byokKey: "stub-key-for-tests",
+      byokKey: "gsk_stub_key_for_tests",
       runTurn: async () => { throw new Error("LLM HTTP 429: Rate limit reached for model openai/gpt-oss-120b. Please try again in 30.105s."); },
     });
   });
@@ -444,6 +468,33 @@ export async function pipeline(task, model, options) {
   await page.locator("#ns-input").press("Enter");
   await page.waitForFunction(() => document.querySelectorAll("#ns-msgs .ns-msg.bot").length >= 2, null, { timeout: 60000 });
   check("assistant replies in mock mode", true);
+  // 23 Dec live bugs: the send button said "Update" during a turn, and new
+  // chat messages landed out of view. The button is always "Send", and the
+  // message pane sticks to the bottom for new messages.
+  check("chat send button is labelled Send, never Update", (await page.locator("#ns-send").innerText()).trim() === "Send");
+  check("chat pane auto-scrolls to the latest message", await page.evaluate(async () => {
+    const msgs = document.getElementById("ns-msgs");
+    for (let i = 0; i < 12; i += 1) {
+      const d = document.createElement("div");
+      d.className = "ns-msg bot";
+      d.textContent = `Filler message ${i} with enough text to make the pane overflow its box.`;
+      msgs.appendChild(d);
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    return msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
+  }));
+  check("chat pane does not hijack a deliberate scroll up", await page.evaluate(async () => {
+    const msgs = document.getElementById("ns-msgs");
+    msgs.scrollTop = 0;
+    msgs.dispatchEvent(new Event("scroll"));
+    await new Promise((r) => setTimeout(r, 100));
+    const d = document.createElement("div");
+    d.className = "ns-msg bot";
+    d.textContent = "A new message while reading history.";
+    msgs.appendChild(d);
+    await new Promise((r) => setTimeout(r, 300));
+    return msgs.scrollTop < 80;
+  }));
 
   // ---- 12. Legal pages, robots, sitemap, social image ----------------------------------------------
   await page.goto(`http://127.0.0.1:${PORT}/privacy.html`, { waitUntil: "load" });

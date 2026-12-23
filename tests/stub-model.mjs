@@ -23,6 +23,7 @@ import { extractOutline, isGarbledText } from "../deckcast-core.js";
 // First match wins; a bullet that matches nothing passes through unchanged
 // apart from the grammar fixes below.
 const REWRITES = [
+  ["was passed by the finite automata", "Finite automata accept the regular languages with limited memory."],
   ["quite powerful than PDA", "This linear bounded automaton is more powerful than a pushdown automaton, but less powerful than a Turing machine."],
   ["will be rectified in the push down automata", "The pushdown automata use a stack to store symbols."],
   ["Within the boundary we will have to pass a string", "A linear bounded automaton passes a string within its boundary."],

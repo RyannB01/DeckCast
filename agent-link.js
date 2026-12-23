@@ -4,6 +4,8 @@
 // deck.js), so the link lives in this small module both sides import.
 // In Node (unit tests) the link stays empty unless a test injects a stub
 // engine. No DOM access here, so it is safe to import in Node.
+import { providerForApiKey } from "./runtime/byok.js";
+
 export const agentLink = {
   engine: null,
   modelVerified: false,
@@ -22,7 +24,20 @@ export function setAgentEngine(engine) {
 // once a model call succeeds, which the trace listener in site.js records.
 export function hasRealModel() {
   const engine = agentLink.engine;
-  return !!engine && !engine.mockLLM && !!engine.byokKey && engine.byokKey !== "demo";
+  if (!engine || engine.mockLLM || !engine.byokKey || engine.byokKey === "demo") return false;
+  // A key whose provider cannot be told apart must not run against this
+  // site's default model. An explicit model choice means the visitor paired
+  // the key with a provider themselves, so that configuration may run.
+  if (!providerForApiKey(engine.byokKey) && !String(engine.modelOverride || "").trim()) return false;
+  return true;
+}
+
+// True when a key is present but its provider is unknown and no explicit
+// model was chosen: the page must say so plainly instead of naming a model.
+export function hasUnknownProviderKey() {
+  const engine = agentLink.engine;
+  return !!engine && !engine.mockLLM && !!engine.byokKey && engine.byokKey !== "demo"
+    && !providerForApiKey(engine.byokKey) && !String(engine.modelOverride || "").trim();
 }
 
 export function setModelVerified(model) {

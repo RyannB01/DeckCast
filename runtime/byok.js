@@ -20,6 +20,62 @@ const COOKIE_MAX_AGE = 60 * 60 * 24 * 180; // 180 days
 const COOKIE_VALUE_LIMIT = 3800;
 const MAX_PROFILES = 12;
 
+// Known API-key providers. Key prefixes identify the provider so a pasted
+// key binds to its own router and model instead of silently running against
+// this site's default. Google AI Studio keys historically start with "AIza";
+// newer keys start with "AQ.". Anthropic "sk-ant-" must win over OpenAI
+// "sk-", so matching is by longest prefix.
+export const API_KEY_PROVIDERS = [
+  {
+    name: "Google AI Studio",
+    keyUrl: "https://aistudio.google.com/apikey",
+    router: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-3.8-flash",
+    keyPrefixes: ["AIza", "AQ."],
+    accessNote: "Free tier",
+  },
+  {
+    name: "Groq",
+    keyUrl: "https://console.groq.com/keys",
+    router: "https://api.groq.com/openai/v1",
+    model: "openai/gpt-oss-120b",
+    keyPrefixes: ["gsk_"],
+    accessNote: "Free tier",
+  },
+  {
+    name: "Anthropic",
+    keyUrl: "https://console.anthropic.com/settings/keys",
+    router: "https://api.anthropic.com/v1",
+    model: "claude-sonnet-4-6",
+    keyPrefixes: ["sk-ant-"],
+    accessNote: "Billing may be required",
+  },
+  {
+    name: "OpenAI",
+    keyUrl: "https://platform.openai.com/api-keys",
+    router: "https://api.openai.com/v1",
+    model: "gpt-5.5",
+    keyPrefixes: ["sk-proj-", "sk-svcacct-", "sk-"],
+    accessNote: "Billing may be required",
+  },
+];
+
+export function providerForApiKey(apiKey) {
+  const key = String(apiKey || "").trim();
+  if (!key) return null;
+  let best = null;
+  let bestLen = 0;
+  for (const provider of API_KEY_PROVIDERS) {
+    for (const prefix of provider.keyPrefixes) {
+      if (key.startsWith(prefix) && prefix.length > bestLen) {
+        best = provider;
+        bestLen = prefix.length;
+      }
+    }
+  }
+  return best;
+}
+
 const emptyStore = () => ({ version: VERSION, selectedId: "", updatedAt: "", profiles: [] });
 
 export function loadByokStore() {
