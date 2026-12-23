@@ -6,14 +6,14 @@
 export async function fetchManifest(originUrl) {
   const base = originUrl.replace(/\/$/, "");
   const url = `${base}/agent-manifest.json`;
-  const resp = await fetch(url);
+  const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
   if (!resp.ok) throw new Error(`manifest fetch ${resp.status} for ${url}`);
   const manifest = await resp.json();
   return { manifest, base, url };
 }
 
 export async function fetchText(url) {
-  const resp = await fetch(url);
+  const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
   if (!resp.ok) throw new Error(`fetch ${resp.status} for ${url}`);
   return resp.text();
 }

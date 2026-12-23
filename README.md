@@ -87,6 +87,12 @@ The exported .pptx has its own theme, picked in the **Export theme** menu next t
 
 The on-screen preview shows the chosen theme, so what you see is what the .pptx will look like, including the diagram slides. Your last choice is remembered in localStorage. Every text pair in every theme passes WCAG AA (4.5:1); the tests assert the ratios and read the colours back out of the exported .pptx files.
 
+## Slide patterns
+
+Ask for any pattern and DeckCast generates it: type it in the **Slide pattern** box in the deck section, or ask in the chat ("Can you make one with floral patterns?", "dark geometric", "ocean waves around the border", "give the slides a star pattern"). There is no fixed pattern menu to pick from. The pattern is drawn behind the slide text in the preview and as shapes in the .pptx export, and it is remembered across visits. Say "remove the pattern" to clear it.
+
+How it works, honestly: a pattern is a small validated spec (a motif, up to three hex colours, an optional background colour, an arrangement, density and scale), never code from the model. Without a key, a built-in engine maps pattern words to a spec. It knows floral, leaves, geometric triangles, ocean waves, dots, stripes, stars, circuit board, hexagons, diamonds, rings, hearts, crosses, checker, sun rays, snowflakes, moons, clouds, lightning and mountains, plus colour words ("blue floral"), dark or light backgrounds, and corner, border, grid or scattered arrangements. An unknown pattern word is refused plainly with the list of what works offline; it is never silently swapped for a different pattern. With an AI provider key, the model composes the spec itself, mapping whatever pattern you describe onto the closest supported motif in your colours. A truly new motif shape outside the supported set cannot be drawn yet. Full-slide patterns are drawn faint and a pattern background flips the text ink to whichever of dark or cream stays readable, so the slides stay legible.
+
 ## Design
 
 Brown and cream plus baby blue. Paper `#F3E9D7`, card `#FAF6EF`, ink `#2B1D12`, muted brown `#6B5847`, baby blue `#8EC8EE` (ink text on it), soft tint `#E8F1F8`, borders `#E3D9CB`. Colours are defined in OKLCH with hex fallbacks. The baby-blue call to action is the only saturated colour on the site; cream stays the dominant field, blue is the accent. Fonts are self-hosted IBM Plex Sans, no Google Fonts. No em dashes in user-visible text (the Bring your own key section above is the one exception, kept verbatim), no emojis in the UI, no gradients, no Inter, no Lucide.
@@ -99,6 +105,7 @@ Brown and cream plus baby blue. Paper `#F3E9D7`, card `#FAF6EF`, ink `#2B1D12`, 
 - Diagram slides: a process flow when the transcript states steps in order, and a bar chart when it states numbers for the same unit, drawn as inline SVG in the browser and as shapes in the .pptx, and fact checked like any other slide.
 - A quiz from the deck: the Make a quiz button builds grounded multiple-choice questions from the slides with no model key, with answer checking and a score. Plus a real peer network: the quiz generator sibling network, delegated to with the visitor's agreement in chat.
 - Export themes: Cream, Light and Dark for the .pptx, with a themed preview and the choice remembered.
+- Slide patterns on request: ask in the pattern box or the chat for any pattern (floral, waves, stars, geometric, circuit board and more, in your colours); generated as a validated spec, drawn in the preview and the .pptx, remembered across visits. Built-in patterns work with no key; a model key lets the model compose custom specs.
 - Deterministic outline and deck building: every bullet comes from a transcript sentence and keeps a link to its source sentence.
 - Deterministic fact check: each bullet is checked against its source sentence, and failures are reported with slide and line. Model-written bullets are checked against the whole transcript.
 - Slide rendering in the browser and real .pptx export (PptxGenJS, vendored locally in `vendor/`), with speaker notes in the PowerPoint notes pane rather than printed on the slide face.

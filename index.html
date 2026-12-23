@@ -29,6 +29,7 @@
         <a href="#lecture">Lecture</a>
         <a href="#deck">Deck</a>
         <a href="#assistant">Assistant</a>
+        <a href="#api-settings">API key</a>
       </nav>
     </header>
     <main>
@@ -98,6 +99,16 @@
           </select>
           <p class="hint">The preview below shows the chosen theme, and the .pptx export uses it too. Your choice is remembered for next time.</p>
         </div>
+        <div class="field-row">
+          <label for="pattern-input">Slide pattern</label>
+          <input id="pattern-input" name="pattern-input" type="text" maxlength="120" autocomplete="off" placeholder="Ask for any pattern: blue floral, ocean waves, dark geometric, stars...">
+          <div class="button-row">
+            <button id="apply-pattern" type="button">Apply pattern</button>
+            <button id="clear-pattern" type="button" class="button-ghost">Remove pattern</button>
+          </div>
+          <p class="hint">The pattern shows in the preview and in the .pptx export. Built-in patterns work without a key; with an AI provider key you can also ask in the chat below and the model composes one in your colours.</p>
+          <p id="pattern-status" class="status" role="status"></p>
+        </div>
         <div class="button-row">
           <button id="build-deck" type="button" class="button-primary">Build deck</button>
           <button id="export-deck" type="button">Export as .pptx</button>
@@ -119,7 +130,7 @@
       <section id="assistant" class="panel assistant" aria-labelledby="assistant-heading">
         <h2 id="assistant-heading">Ask DeckCast</h2>
         <p>Ask for a deck, a summary, or a check of the slides. The agents work with the lecture and deck on this page.</p>
-        <p class="demo-note">Chat is sent to your selected AI provider. Add your own provider key in AI model settings below. Without a key, the assistant runs in demo mode and can still build decks from the page.</p>
+        <p class="demo-note">Chat is sent to your selected AI provider. Add your own provider key in AI model settings, just above the chat. Without a key, the assistant runs in demo mode and can still build decks from the page.</p>
         <p id="assistant-status" role="status">Connecting the assistant...</p>
         <div id="agent-app">
           <div id="assistant-skeleton" class="assistant-skeleton" aria-hidden="true">
@@ -129,6 +140,7 @@
             <div class="skeleton skeleton-line" style="width: 75%"></div>
           </div>
           <div data-ns-slot="header"></div>
+          <div id="api-settings" data-ns-slot="settings"></div>
           <div class="assistant-panels">
             <div data-ns-slot="chat"></div>
             <div data-ns-slot="agents"></div>

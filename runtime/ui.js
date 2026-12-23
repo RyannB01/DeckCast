@@ -277,7 +277,7 @@ export function mountApp(root, { engine, trace, manifest }) {
       </div>
     </div>`;
   const settingsHtml = `
-    <details class="ns-settings"${needsByok ? " open" : ""}>
+    <details class="ns-settings" open>
       <summary>${AI_MODEL_SETTINGS_LABEL}</summary>
       ${settingsBodyHtml}
     </details>`;
@@ -500,6 +500,7 @@ export function mountApp(root, { engine, trace, manifest }) {
   engine.onAnswerDelta = undefined;
 
   let activeTurnStream = null;
+  const pendingFollowUps = [];
   engine.onActionConfirm = items => reviewActions(items);
   let actionSubmissionBusy = false;
   const idlePlaceholder = input.getAttribute("placeholder") || "Type a request…";
@@ -539,13 +540,18 @@ export function mountApp(root, { engine, trace, manifest }) {
     currentBot = null;
     const stream = engine.streamTurn(text, { interaction, slyData: { backend_token: "demo-customer-token-123" } });
     activeTurnStream = stream;
+    let steeringApplied = 0;
     setTurnInputState(true);
     try {
       let result = null;
-      for await (const event of stream) {
+      const consume = (async () => { for await (const event of stream) {
         if (event.visibility !== "developer" && event.type !== "agent.output.delta") turnStatusController.handle(event);
         if (event.type === "turn.completed") result = event.result;
-      }
+        if (event.type === "turn.steering.applied") steeringApplied += 1;
+      } })();
+      // Watchdog: a stalled turn must surface a visible error, not silence.
+      await Promise.race([consume, new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("That took too long and I stopped waiting. Please try again.")), 120000))]);
       if (!result) throw new Error("The agent turn ended without a result.");
       turnStatusController.finalAnswerStarted();
       const clean = visibleText(result.text);
@@ -565,18 +571,34 @@ export function mountApp(root, { engine, trace, manifest }) {
       setTurnInputState(false);
       currentBot = null;
     }
+    // Any message sent during the turn that steering never applied (the turn
+    // ended first) runs now as its own turn, so it always gets a reply.
+    const queued = pendingFollowUps.splice(0);
+    // Even when steering was applied, the visitor sent a distinct message
+    // and expects a reply to it; run it as a follow-up turn regardless.
+    const unapplied = queued;
+    for (const item of unapplied) {
+      item.bubble.remove();
+      await runUserTurn(item.text);
+    }
     return true;
   }
   const send = () => {
     const text = (input.value || "").trim();
     if (!text) return false;
     if (activeTurnStream) {
-      if (!activeTurnStream.steer?.(text)) return false;
       input.value = "";
       const bubble = addBubble(msgs, "user", text);
       bubble.classList.add("ns-steering-message");
       bubble.dataset.inputKind = "steering";
       scrollChatToBottom(true);
+      if (activeTurnStream.steer?.(text)) {
+        // Steering may still be dropped if the turn ends before applying it;
+        // queue it and let the turn-end check decide (see runUserTurn).
+        pendingFollowUps.push({ text, bubble, steered: true });
+      } else {
+        pendingFollowUps.push({ text, bubble, steered: false });
+      }
       return true;
     }
     return runUserTurn(text);
@@ -1056,6 +1078,7 @@ export function mountApp(root, { engine, trace, manifest }) {
     try {
       const response = await fetch(`${router.replace(/\/$/, "")}/models`, {
         cache: "no-store",
+        signal: AbortSignal.timeout(5000),
         headers: key ? { Authorization: `Bearer ${key}` } : {},
       });
       if (!response.ok) return null;
@@ -1151,6 +1174,7 @@ export function mountApp(root, { engine, trace, manifest }) {
     );
     root.querySelector(".ns-settings").open = true;
     focusModelField();
+    addBubble(msgs, "bot", `Model "${model}" is not published by this provider, so I did not send that. Pick a model in AI model settings, then try again.`);
     return false;
   };
   // Put back the site's own settings in place of those a provider's key filled in,
@@ -1310,7 +1334,11 @@ function addBubble(msgs, cls, text) {
 // --- CRUSE generative-UI: parse a fenced ```cruse-ui {json}``` block ---------
 function visibleText(s) {
   if (!s) return "";
-  let out = s.replace(/```cruse-ui[\s\S]*?```/gi, "").trim();
+  // Never dump a raw JSON outline into chat: strip fenced json blocks and
+  // bare outline objects; the deck itself is on the page.
+  let out = s.replace(/```(?:json)?\s*\{[\s\S]*?```/gi, "").trim();
+  out = out.replace(/\{\s*"title"\s*:[\s\S]*"slides"\s*:[\s\S]*\}\s*$/m, "").trim();
+  out = out.replace(/```cruse-ui[\s\S]*?```/gi, "").trim();
   const i = out.search(/```cruse-ui/i);
   if (i >= 0) out = out.slice(0, i).trim();
   return unwrapAaosa(out);

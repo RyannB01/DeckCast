@@ -3,11 +3,13 @@
 // Rendering uses textContent only, never innerHTML with user or model text.
 
 import { extractOutline, buildSlides, verifyDeck, createPptx, slugify, countWords, stripTimestamps, cleanTranscript, diagramSvg, resolveExportTheme, buildQuiz } from "./deckcast-core.js";
+import { validatePatternSpec, patternFromRequest, patternSvg, describePattern, readableInkOn } from "./deckcast-patterns.js";
 import { transcribeBlob } from "./whisper.js";
 import { agentLink, hasRealModel, hasUnknownProviderKey, setModelError } from "./agent-link.js";
 
 export const MAX_AUDIO_MB = 50;
 export const EXPORT_THEME_KEY = "deckcast-export-theme";
+export const SLIDE_PATTERN_KEY = "deckcast-slide-pattern";
 
 // localStorage, guarded: absent in Node (unit tests) and in private mode.
 function storageGet(key) {
@@ -31,7 +33,19 @@ export const app = {
   // The export theme: the visitor's last choice, remembered in localStorage.
   // Cream is the site palette and the default.
   exportTheme: resolveExportTheme(storageGet(EXPORT_THEME_KEY)),
+  // The slide pattern: a validated spec (deckcast-patterns.js) or null.
+  // Asked for in chat or in the pattern box; remembered across visits.
+  pattern: restorePattern(),
 };
+
+function restorePattern() {
+  try {
+    const raw = storageGet(SLIDE_PATTERN_KEY);
+    if (!raw) return null;
+    const checked = validatePatternSpec(JSON.parse(raw));
+    return checked.ok ? checked.spec : null;
+  } catch { return null; }
+}
 
 // Choose the export theme for the .pptx and the on-screen preview. The
 // choice is remembered in localStorage so it sticks across visits. An
@@ -50,11 +64,65 @@ export function getExportTheme() {
   return app.exportTheme;
 }
 
+// Apply a slide pattern. Accepts a plain-words request ("blue floral",
+// "dark geometric", "ocean waves around the border") for the offline engine,
+// or a structured spec from the model ({ motif, colors, background,
+// arrangement, density, scale }). Either way the spec is validated before it
+// touches the preview or the export. "remove the pattern" clears it. An
+// unknown pattern word is reported plainly, never silently substituted.
+export function setSlidePattern(input) {
+  // A plain theme request ("dark theme", "cream") still works through here:
+  // the base themes live in the picker, patterns layer on top of them.
+  const words = typeof input === "string" ? input.toLowerCase() : "";
+  if (words && /\b(cream|light|dark)\b/.test(words) && /\btheme\b/.test(words) && !/pattern/.test(words)) {
+    const theme = words.includes("dark") ? "dark" : words.includes("light") ? "light" : "cream";
+    setExportTheme(theme);
+    return { ok: true, pattern: app.pattern, theme, message: `Theme applied: ${theme}. It shows in the preview and in the .pptx export.` };
+  }
+  let result;
+  if (typeof input === "string" || (input && typeof input.request === "string" && !input.motif)) {
+    result = patternFromRequest(typeof input === "string" ? input : input.request);
+  } else {
+    result = validatePatternSpec(input);
+  }
+  if (!result.ok) return { ok: false, reason: result.reason };
+  app.pattern = result.spec || null;
+  storageSet(SLIDE_PATTERN_KEY, app.pattern ? JSON.stringify(app.pattern) : "");
+  const inputBox = el("pattern-input");
+  if (inputBox && app.pattern) inputBox.value = app.pattern.label;
+  renderDeck();
+  return {
+    ok: true,
+    pattern: app.pattern,
+    message: app.pattern
+      ? `Pattern applied: ${describePattern(app.pattern)}. It shows in the preview and in the .pptx export.`
+      : "Pattern removed. The slides are plain again.",
+  };
+}
+export function getSlidePattern() {
+  return app.pattern;
+}
+
 // Put the theme on the preview container so the slide cards follow it. The
 // site itself stays cream and blue; only the preview cards change.
 function applyExportTheme() {
   const container = el("slides-container");
-  if (container) container.setAttribute("data-export-theme", app.exportTheme);
+  if (!container) return;
+  container.setAttribute("data-export-theme", app.exportTheme);
+  // A pattern background colour overrides the theme card colour, and the ink
+  // flips to whichever of dark or cream stays readable on it.
+  if (app.pattern && app.pattern.background) {
+    const ink = readableInkOn(app.pattern.background);
+    container.style.setProperty("--slide-bg", `#${app.pattern.background}`);
+    container.style.setProperty("--slide-title-bg", `#${app.pattern.background}`);
+    container.style.setProperty("--slide-ink", `#${ink}`);
+    container.style.setProperty("--slide-muted", `#${ink}`);
+  } else {
+    container.style.removeProperty("--slide-bg");
+    container.style.removeProperty("--slide-title-bg");
+    container.style.removeProperty("--slide-ink");
+    container.style.removeProperty("--slide-muted");
+  }
 }
 
 function el(id) {
@@ -129,6 +197,8 @@ export function getLectureState() {
     slideCount: app.slides.length,
     slideTitles: app.slides.map((s) => s.title),
     audioFile: app.audioFile ? { name: app.audioFile.name, size: app.audioFile.size } : null,
+    pattern: app.pattern ? describePattern(app.pattern) : null,
+    exportTheme: app.exportTheme,
   };
 }
 
@@ -363,9 +433,9 @@ export async function exportDeck() {
     downloadSlidesJson();
     return { ok: false, reason: "The slide exporter did not load, so the deck was downloaded as slide data (JSON) instead. Reload the page and try again for the .pptx file." };
   }
-  const pptx = createPptx(PptxGenJSClass, app.slides, app.title || "DeckCast deck", app.exportTheme);
+  const pptx = createPptx(PptxGenJSClass, app.slides, app.title || "DeckCast deck", app.exportTheme, app.pattern);
   await pptx.writeFile({ fileName });
-  return { ok: true, fileName, slideCount: app.slides.length, theme: app.exportTheme };
+  return { ok: true, fileName, slideCount: app.slides.length, theme: app.exportTheme, pattern: app.pattern ? describePattern(app.pattern) : null };
 }
 
 function downloadSlidesJson() {
@@ -459,6 +529,21 @@ function renderDeck() {
     // deck does not keep animating. Rebuilding replaces the cards, which
     // interrupts any entrance still running.
     card.style.animationDelay = `${Math.min(i * 40, 320)}ms`;
+    if (app.pattern) {
+      // The pattern layer sits behind the text. The SVG is generated only
+      // from the validated spec, and parsed like the diagram SVGs so no
+      // markup from a request or a model can become live HTML.
+      const parsedPattern = new DOMParser().parseFromString(patternSvg(app.pattern), "image/svg+xml");
+      const patternNode = parsedPattern.documentElement;
+      if (patternNode && patternNode.tagName.toLowerCase() === "svg") {
+        const layer = document.createElement("div");
+        layer.className = "pattern-layer";
+        layer.setAttribute("aria-hidden", "true");
+        layer.appendChild(document.importNode(patternNode, true));
+        card.appendChild(layer);
+        card.classList.add("has-pattern");
+      }
+    }
     const head = document.createElement("div");
     head.className = "slide-head";
     const num = document.createElement("span");
@@ -873,6 +958,29 @@ function wire() {
     themePicker.value = app.exportTheme;
     themePicker.addEventListener("change", () => setExportTheme(themePicker.value));
   }
+  // The pattern box: ask for any pattern in plain words, no chat or key
+  // needed for the built-in patterns. Enter or the button applies it.
+  const patternInput = el("pattern-input");
+  const patternButton = el("apply-pattern");
+  const patternClear = el("clear-pattern");
+  if (patternInput && app.pattern) patternInput.value = app.pattern.label;
+  const applyPatternFromBox = () => {
+    const result = setSlidePattern(patternInput ? patternInput.value : "");
+    setStatus(el("pattern-status"), result.ok ? result.message : result.reason, result.ok ? "success" : "error");
+  };
+  if (patternButton) patternButton.addEventListener("click", applyPatternFromBox);
+  if (patternInput) {
+    patternInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); applyPatternFromBox(); }
+    });
+  }
+  if (patternClear) {
+    patternClear.addEventListener("click", () => {
+      const result = setSlidePattern("remove the pattern");
+      if (patternInput) patternInput.value = "";
+      setStatus(el("pattern-status"), result.message, "info");
+    });
+  }
   el("use-transcript").addEventListener("click", () => {
     const text = el("transcript-input").value;
     app.title = titleInput ? titleInput.value.trim() : "";
@@ -929,7 +1037,7 @@ function wire() {
     btn.disabled = true;
     try {
       const result = await exportDeck();
-      setStatus(el("export-status"), result.ok ? `Exported ${result.fileName} (${result.slideCount} slides, ${result.theme} theme).` : result.reason, result.ok ? "success" : "error");
+      setStatus(el("export-status"), result.ok ? `Exported ${result.fileName} (${result.slideCount} slides, ${result.theme} theme${result.pattern ? `, ${result.pattern}` : ""}).` : result.reason, result.ok ? "success" : "error");
     } catch (err) {
       setStatus(el("export-status"), "Export failed. Try again.", "error");
     } finally {

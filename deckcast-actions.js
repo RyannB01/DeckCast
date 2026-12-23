@@ -6,7 +6,8 @@
 // "irreversible" waits for the visitor to confirm. DeckCast has no irreversible
 // actions: building, checking and exporting never destroy anything.
 
-import { app, getLectureState, setTranscript, setOutline, buildOutline, renderSlides, verifyDeckAction, exportDeck } from "./deck.js";
+import { app, getLectureState, setTranscript, setOutline, buildOutline, renderSlides, verifyDeckAction, exportDeck, setSlidePattern } from "./deck.js";
+import { PATTERN_MOTIFS, PATTERN_ARRANGEMENTS } from "./deckcast-patterns.js";
 
 // The generated runtime loads this module via agent-manifest.json.
 export function registerActions(actions) {
@@ -83,6 +84,25 @@ export function registerActions(actions) {
     effect: "read",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     execute: () => verifyDeckAction(),
+  });
+  actions.register({
+    name: "set_slide_pattern",
+    description: "Apply a background pattern to the slides, in the preview and the .pptx export. Use this whenever the visitor asks for a pattern, style or background (floral, geometric, waves, stars, any pattern they name). Either pass their words as request, or compose a spec yourself: motif from the supported list, one to three hex colours, an optional background hex, arrangement, density 1 to 5, scale 0.5 to 2. Map any pattern they imagine onto the closest motif in their colours. Then tell them plainly what was applied. Pass request \"remove the pattern\" to clear it. Base themes (cream, light, dark) also work here as a request like \"dark theme\".",
+    effect: "write",
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: {
+        request: { type: "string", maxLength: 200, description: "The visitor's pattern request in plain words, for example blue floral or ocean waves around the border." },
+        motif: { type: "string", enum: PATTERN_MOTIFS, description: "Motif to draw, when composing a spec." },
+        colors: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", minLength: 6, maxLength: 7 }, description: "One to three hex colours for the motif." },
+        background: { type: "string", minLength: 6, maxLength: 7, description: "Optional slide background hex colour. Text ink flips automatically to stay readable." },
+        arrangement: { type: "string", enum: PATTERN_ARRANGEMENTS, description: "Where the pattern sits: corner, border, grid or scatter." },
+        density: { type: "number", minimum: 1, maximum: 5, description: "1 sparse to 5 dense." },
+        scale: { type: "number", minimum: 0.5, maximum: 2, description: "Motif size, 0.5 small to 2 large." },
+        label: { type: "string", maxLength: 60, description: "Short plain-words name for the pattern, for example blue floral." },
+      },
+    },
+    execute: (input) => setSlidePattern(input),
   });
   actions.register({
     name: "export_deck",

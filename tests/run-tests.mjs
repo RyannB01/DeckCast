@@ -27,6 +27,7 @@ import {
   numberToWords,
   numberAppearsIn,
   PPTX_THEMES,
+  EXPORT_THEME_NAMES,
   resolveExportTheme,
   buildQuiz,
 } from "../deckcast-core.js";
@@ -40,10 +41,12 @@ import {
 } from "../whisper.js";
 import { pptxSlideXml, pptxMembers } from "./pptx-zip.mjs";
 import { stubModelOutline } from "./stub-model.mjs";
-import { LlmClient, retryAfterMs, LLM_429_MAX_RETRIES } from "../runtime/llm.js";
+import { LlmClient, retryAfterMs, LLM_429_MAX_RETRIES, browserMockCompletion } from "../runtime/llm.js";
+import { PATTERN_MOTIFS, validatePatternSpec, patternFromRequest, patternSvg, describePattern } from "../deckcast-patterns.js";
 import { agentLink, setAgentEngine, setModelVerified, setModelError, resetAgentLink, hasRealModel, hasUnknownProviderKey } from "../agent-link.js";
 import { providerForApiKey } from "../runtime/byok.js";
 import { registerActions } from "../deckcast-actions.js";
+import { checkSchema } from "../runtime/actions.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -413,7 +416,7 @@ for (const f of visibleFiles) {
 
 // ---- 5. No secrets ------------------------------------------------------------
 const secretPatterns = [/sk-[A-Za-z0-9]{10,}/, /api[_-]?key\s*[:=]\s*['"][^'"]{8,}['"]/i, /-----BEGIN [A-Z ]*PRIVATE KEY-----/];
-const codeFiles = ["index.html", "deck.js", "deckcast-core.js", "deckcast-actions.js", "agent-link.js", "site.js", "deckcast.network.json", "deckcast.hocon", "quiz_generator.network.json", "quiz_generator.hocon", "whisper.js", "agent-manifest.json", "styles.css", "sample-lecture.txt"];
+const codeFiles = ["index.html", "deck.js", "deckcast-core.js", "deckcast-patterns.js", "deckcast-actions.js", "agent-link.js", "site.js", "deckcast.network.json", "deckcast.hocon", "quiz_generator.network.json", "quiz_generator.hocon", "whisper.js", "agent-manifest.json", "styles.css", "sample-lecture.txt"];
 for (const f of codeFiles) {
   const text = readFileSync(path.join(ROOT, f), "utf8");
   check(`no secret material in ${f}`, !secretPatterns.some((re) => re.test(text)));
@@ -506,6 +509,8 @@ import {
   setOutline,
   setExportTheme,
   getExportTheme,
+  setSlidePattern,
+  getSlidePattern,
   buildOutline as pageBuildOutline,
   renderSlides as pageRenderSlides,
   verifyDeckAction,
@@ -824,7 +829,7 @@ check("set_outline description is short and still demands complete sentences", s
 // Three .pptx themes, independent of the site palette: cream (the site
 // palette, default), light (white, restrained steel-blue accent), dark
 // (deep brown-charcoal, light cream text, baby blue accent).
-check("three export themes exist", Object.keys(PPTX_THEMES).join(",") === "cream,light,dark");
+check("three export themes exist, floral is not one", Object.keys(PPTX_THEMES).join(",") === "cream,light,dark" && !EXPORT_THEME_NAMES.includes("floral"));
 check("unknown theme names fall back to cream", resolveExportTheme("bogus") === "cream" && resolveExportTheme("") === "cream" && resolveExportTheme("dark") === "dark");
 // Every text pair in every theme passes WCAG AA (4.5:1). The accent is a
 // rule and a marker only, so it needs no text contrast; the slide numbers
@@ -962,6 +967,106 @@ const uiSource = readFileSync(path.join(ROOT, "runtime", "ui.js"), "utf8");
 check("chat send button is never labelled Update", !uiSource.includes('? "Update" : "Send"') && uiSource.includes('sendBtn.textContent = "Send"'));
 check("chat sticks to bottom with scroll-up respect", uiSource.includes("chatPinned") && uiSource.includes("MutationObserver") && uiSource.includes("max-height:62vh"));
 
+
+// Round 3: visible API settings, no JSON dumps, queued follow-ups.
+const indexHtmlR3 = readFileSync(path.join(ROOT, "index.html"), "utf8");
+check("theme picker has no floral option", !indexHtmlR3.includes('value="floral"'));
+check("API settings slot sits above the chat panels", indexHtmlR3.indexOf('data-ns-slot="settings"') > -1 && indexHtmlR3.indexOf('data-ns-slot="settings"') < indexHtmlR3.indexOf('data-ns-slot="chat"'));
+check("nav links to the API key section", indexHtmlR3.includes('href="#api-settings"'));
+check("settings section is open by default", uiSource.includes('<details class="ns-settings" open>'));
+check("chat strips raw JSON outline dumps", uiSource.includes('raw JSON outline'));
+check("mid-turn messages queue as follow-ups, never vanish", uiSource.includes("pendingFollowUps") && uiSource.includes("steeringApplied"));
+const actionsSource = readFileSync(path.join(ROOT, "deckcast-actions.js"), "utf8");
+check("agent applies patterns, not a floral preset", actionsSource.includes("set_slide_pattern") && !actionsSource.includes("set_export_theme"));
+const networkJson = readFileSync(path.join(ROOT, "deckcast.network.json"), "utf8");
+check("agent told: no JSON dumps, no fake editor, apply any pattern", networkJson.includes("Never paste raw JSON") && networkJson.includes("no slide editor") && networkJson.includes("website_set_slide_pattern"));
+
+
+// ---- 16. Slide patterns: ask for any pattern ---------------------------------
+// Ryann: "I don't want floral to be a sep option, i want to able to ask any
+// pattern from the ai and it provides it." Floral is no longer a theme; a
+// pattern is a validated spec from words (offline) or from the model.
+check("pattern motif set is broad", PATTERN_MOTIFS.length >= 15, PATTERN_MOTIFS.join(","));
+const goodSpec = validatePatternSpec({ motif: "flowers", colors: ["#d98ca6", "E8C86A"], background: "#F7E8EC", arrangement: "corner", density: 3, scale: 1.2, label: "floral" });
+check("valid pattern spec normalises", goodSpec.ok && goodSpec.spec.colors[0] === "D98CA6" && goodSpec.spec.background === "F7E8EC");
+check("bad motif is rejected", validatePatternSpec({ motif: "castles", colors: ["D98CA6"] }).ok === false);
+check("bad colour is rejected", validatePatternSpec({ motif: "stars", colors: ["red; background:url(x)"] }).ok === false);
+check("bad background is rejected", validatePatternSpec({ motif: "stars", colors: ["E8C86A"], background: "javascript:alert(1)" }).ok === false);
+check("bad arrangement is rejected", validatePatternSpec({ motif: "stars", colors: ["E8C86A"], arrangement: "everywhere-ish" }).ok === false);
+check("out-of-range density is rejected", validatePatternSpec({ motif: "stars", colors: ["E8C86A"], density: 99 }).ok === false);
+check("out-of-range scale is rejected", validatePatternSpec({ motif: "stars", colors: ["E8C86A"], scale: 10 }).ok === false);
+check("too many colours are rejected", validatePatternSpec({ motif: "stars", colors: ["111111", "222222", "333333", "444444"] }).ok === false);
+// Offline word mapping, including colour and arrangement words.
+const blueFloral = patternFromRequest("Can you make one with blue floral patterns?");
+check("blue floral maps to blue flowers", blueFloral.ok && blueFloral.spec.motif === "flowers" && blueFloral.spec.colors[0] === "6B9CC4" && blueFloral.spec.label === "blue floral");
+const darkGeo = patternFromRequest("dark geometric");
+check("dark geometric gets a dark background", darkGeo.ok && darkGeo.spec.motif === "triangles" && darkGeo.spec.background === "221A12");
+const waves = patternFromRequest("ocean waves around the border");
+check("ocean waves maps to a waves border", waves.ok && waves.spec.motif === "waves" && waves.spec.arrangement === "border");
+check("circuit board maps offline", patternFromRequest("circuit board").spec?.motif === "circuits");
+check("stars map offline", patternFromRequest("give the slides a star pattern").spec?.motif === "stars");
+check("subtle sparse dots map density down", patternFromRequest("subtle dots").spec?.density === 2);
+const unknownPattern = patternFromRequest("make it look like a medieval castle tapestry");
+check("unknown pattern is refused plainly, never substituted", unknownPattern.ok === false && unknownPattern.reason.includes("does not know that pattern") && unknownPattern.reason.includes("AI provider key") && unknownPattern.reason.includes("floral"));
+check("remove pattern clears", patternFromRequest("remove the pattern").spec === null);
+// Preview rendering for several motifs: real SVG, validated colours only.
+for (const ask of ["floral", "geometric triangles", "ocean waves", "stars", "circuit board", "snowflakes"]) {
+  const spec = patternFromRequest(ask).spec;
+  const svg = patternSvg(spec);
+  check(`preview SVG renders ${ask}`, svg.startsWith("<svg") && svg.includes(`#${spec.colors[0]}`) && svg.length > 500, `${svg.length} chars`);
+}
+check("preview SVG refuses an invalid spec", patternSvg({ motif: "x", colors: ["zzzzzz"] }) === "");
+check("pattern description is plain words", describePattern(blueFloral.spec).includes("blue floral pattern"));
+// Applying through deck state: words, model spec, persistence, removal.
+const appliedWords = setSlidePattern("blue floral");
+check("setSlidePattern applies words", appliedWords.ok && getSlidePattern().motif === "flowers" && appliedWords.message.includes("Pattern applied"));
+check("pattern is remembered", JSON.parse(fakeStore.get("deckcast-slide-pattern")).motif === "flowers");
+const appliedSpec = setSlidePattern({ motif: "stars", colors: ["#E8C86A"], background: "221A12", arrangement: "scatter", density: 4, scale: 1, label: "night stars" });
+check("setSlidePattern applies a model spec", appliedSpec.ok && getSlidePattern().label === "night stars");
+check("setSlidePattern rejects a bad spec", setSlidePattern({ motif: "castles", colors: ["E8C86A"] }).ok === false && getSlidePattern().label === "night stars");
+check("setSlidePattern refuses unknown words plainly", setSlidePattern("medieval castle tapestry").ok === false);
+check("dark theme request still works through the pattern action", setSlidePattern("dark theme").ok && getExportTheme() === "dark");
+setExportTheme("cream");
+check("setSlidePattern removes the pattern", setSlidePattern("remove the pattern").ok && getSlidePattern() === null);
+// Export: pattern shapes and background land in the .pptx, ink stays readable.
+const patternDeck = [
+  { type: "title", title: "Pattern check", bullets: [], notes: "", diagram: null },
+  { type: "content", title: "Content", bullets: [{ text: "A bullet", source: 0 }], notes: "", diagram: null },
+];
+for (const ask of ["floral", "geometric", "ocean waves", "stars"]) {
+  const spec = patternFromRequest(ask).spec;
+  const xml = pptxSlideXml(await createPptx(pptxSandbox.PptxGenJS, patternDeck, "Pattern check", "cream", spec).write({ outputType: "base64" }));
+  check(`pptx export carries the ${ask} pattern colours`, xml.includes(spec.colors[0]) && xml.includes(spec.colors[1]));
+}
+const darkPatternXml = pptxSlideXml(await createPptx(pptxSandbox.PptxGenJS, patternDeck, "Pattern check", "cream", darkGeo.spec).write({ outputType: "base64" }));
+check("dark pattern background flips the ink to cream", darkPatternXml.includes("221A12") && darkPatternXml.includes("FAF6EF"));
+// Chat action: registered, schema-bound, applies through execute.
+const patternAction = actionDefs.find((d) => d.name === "set_slide_pattern");
+check("set_slide_pattern action is registered", Boolean(patternAction));
+check("every action schema passes the runtime validator", actionDefs.every((d) => { try { checkSchema(d.inputSchema); return true; } catch { return false; } }));
+check("manifest lists set_slide_pattern, not set_export_theme", manifest.actions.agentTools.includes("set_slide_pattern") && !manifest.actions.agentTools.includes("set_export_theme"));
+const chatApplied = patternAction.execute({ request: "Can you make one with floral patterns?" });
+check("chat action applies a floral pattern", chatApplied.ok && getSlidePattern().motif === "flowers");
+const chatSpec = patternAction.execute({ motif: "waves", colors: ["#3E6E96", "#8EC8EE"], arrangement: "border", label: "deep ocean" });
+check("chat action applies a model-composed spec", chatSpec.ok && getSlidePattern().label === "deep ocean");
+setSlidePattern("remove the pattern");
+// Demo-mode chat routes a pattern request to the pattern action first, with
+// the visitor's words as the request, and a second pattern ask still runs.
+const mockTools = [
+  { function: { name: "website_get_lecture_state", parameters: { properties: {} } } },
+  { function: { name: "website_set_slide_pattern", parameters: { properties: { request: { type: "string" } } } } },
+];
+const mockTurn = browserMockCompletion([{ role: "user", content: "Can you make one with floral patterns?" }], mockTools);
+check("demo chat calls the pattern action for a pattern ask", mockTurn.toolCalls[0]?.function.name === "website_set_slide_pattern" && JSON.parse(mockTurn.toolCalls[0].function.arguments).request.includes("floral"));
+const mockTurn2 = browserMockCompletion([
+  { role: "user", content: "floral please" },
+  { role: "tool", name: "website_set_slide_pattern", content: "{}" },
+  { role: "assistant", content: "Applied." },
+  { role: "user", content: "now stars instead" },
+], mockTools);
+check("a second pattern ask in demo chat still runs", mockTurn2.toolCalls[0]?.function.name === "website_set_slide_pattern");
+// The pattern box is on the page for use without chat.
+check("pattern box is in the page", indexHtmlR3.includes('id="pattern-input"') && indexHtmlR3.includes('id="apply-pattern"'));
 
 console.log(`\n${passed} passed, ${failed} failed.`);
 process.exit(failed ? 1 : 0);

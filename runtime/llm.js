@@ -64,10 +64,22 @@ function sleepWithAbort(ms, signal) {
 
 export function browserMockCompletion(messages = [], tools = []) {
   const called = new Set(messages.filter((m) => m?.role === "tool" && m.name).map((m) => m.name));
+  // A pattern applied in an earlier turn must not block a new pattern ask,
+  // but other actions are still called at most once per conversation.
+  const lastUserIndex = messages.map((m) => m?.role).lastIndexOf("user");
+  const calledThisTurn = new Set(messages.slice(lastUserIndex + 1).filter((m) => m?.role === "tool" && m.name).map((m) => m.name));
   const available = (tools || []).map((tool) => tool?.function).filter((fn) => fn?.name);
-  const next = available.find((fn) => !called.has(fn.name));
+  // Mock mode never calls peer networks or sub-agents: those fetch remote
+  // manifests and can stall the turn with no reply. Website actions only.
   const lastUser = [...messages].reverse().find((m) => m?.role === "user");
   const request = typeof lastUser?.content === "string" ? lastUser.content : JSON.stringify(lastUser?.content || "");
+  // A pattern or styling request goes to the pattern action first, so demo
+  // mode applies it at once instead of walking every other action first.
+  const wantsPattern = /\b(pattern|floral|geometric|waves?|stars?|background|theme|style)\b/i.test(request);
+  const next = (wantsPattern
+    ? available.find((fn) => !calledThisTurn.has(fn.name) && /pattern/.test(fn.name))
+    : null)
+    || available.find((fn) => !called.has(fn.name) && fn.name.startsWith("website_"));
   if (next) {
     const args = {};
     const schema = next.parameters || {};

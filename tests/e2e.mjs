@@ -221,7 +221,7 @@ export async function pipeline(task, model, options) {
   check("export status reports the file", await page.locator("#export-status").innerText().then((t) => t.includes(".pptx")));
 
   // ---- 6b. Export themes: picker, themed preview, themed export, persistence ----
-  check("export theme picker is present with three options", (await page.locator("#export-theme option").count()) === 3);
+  check("export theme picker has three options, floral is not one", (await page.locator("#export-theme option").count()) === 3 && (await page.locator("#export-theme option[value=floral]").count()) === 0);
   check("export theme defaults to cream", (await page.locator("#export-theme").inputValue()) === "cream");
   await page.selectOption("#export-theme", "dark");
   await page.waitForFunction(() => document.querySelector("#slides-container").getAttribute("data-export-theme") === "dark", null, { timeout: 5000 });
@@ -269,6 +269,33 @@ export async function pipeline(task, model, options) {
   check("preview keeps the theme after reload and rebuild", reloadedBg === "rgb(255, 255, 255)", reloadedBg);
   await page.selectOption("#export-theme", "cream");
   check("theme returns to cream", (await page.evaluate(() => window.localStorage.getItem("deckcast-export-theme"))) === "cream");
+
+  // ---- 6bb. Slide patterns: ask for any pattern in the pattern box ----------
+  check("pattern box is present", (await page.locator("#pattern-input").count()) === 1);
+  await page.fill("#pattern-input", "blue floral");
+  await page.click("#apply-pattern");
+  await page.waitForFunction(() => document.querySelectorAll(".slide-card .pattern-layer svg").length >= 5, null, { timeout: 5000 });
+  check("blue floral pattern renders in the preview", true);
+  check("pattern status confirms what was applied", await page.locator("#pattern-status").innerText().then((t) => t.includes("blue floral pattern")));
+  check("pattern is remembered", await page.evaluate(() => (JSON.parse(window.localStorage.getItem("deckcast-slide-pattern") || "{}").motif) === "flowers"));
+  const patternDownloadPromise = page.waitForEvent("download", { timeout: 15000 });
+  await page.click("#export-deck");
+  const patternDownload = await patternDownloadPromise;
+  const patternPath = path.join(DL_DIR, `pattern-${patternDownload.suggestedFilename()}`);
+  await patternDownload.saveAs(patternPath);
+  const patternXml = pptxSlideXml(readFileSync(patternPath).toString("base64"));
+  check("pattern export carries the floral colours", patternXml.includes("6B9CC4") && patternXml.includes("E8C86A"));
+  await page.fill("#pattern-input", "medieval castle tapestry");
+  await page.click("#apply-pattern");
+  check("unknown pattern is refused plainly in the box", await page.locator("#pattern-status").innerText().then((t) => t.includes("does not know that pattern")));
+  await page.fill("#pattern-input", "dark geometric");
+  await page.click("#apply-pattern");
+  await page.waitForFunction(() => document.querySelectorAll(".slide-card .pattern-layer svg").length >= 5, null, { timeout: 5000 });
+  const darkPatternCardBg = await page.locator(".slide-card:not(.slide-title)").first().evaluate((el) => getComputedStyle(el).backgroundColor);
+  check("dark pattern background shows in the preview", darkPatternCardBg === "rgb(34, 26, 18)", darkPatternCardBg);
+  await page.click("#clear-pattern");
+  await page.waitForFunction(() => document.querySelectorAll(".slide-card .pattern-layer").length === 0, null, { timeout: 5000 });
+  check("removing the pattern clears the preview", true);
 
   // ---- 6c. Turing lecture: deterministic quality guard and restated summary ----
   // The noisy ASR fixture from tests/turing-lecture.txt, built through the
@@ -468,6 +495,23 @@ export async function pipeline(task, model, options) {
   await page.locator("#ns-input").press("Enter");
   await page.waitForFunction(() => document.querySelectorAll("#ns-msgs .ns-msg.bot").length >= 2, null, { timeout: 60000 });
   check("assistant replies in mock mode", true);
+  // Round 3: a second message sent straight after (and one during a turn)
+  // must each get a visible reply, never vanish.
+  const botBefore = await page.locator("#ns-msgs .ns-msg.bot").count();
+  await page.fill("#ns-input", "Can you make one with floral patterns?");
+  await page.locator("#ns-input").press("Enter");
+  await page.waitForTimeout(300);
+  await page.fill("#ns-input", "Now give the slides a star pattern instead");
+  await page.locator("#ns-input").press("Enter");
+  await page.waitForFunction((n) => document.querySelectorAll("#ns-msgs .ns-msg.bot").length >= n + 2, botBefore, { timeout: 240000 });
+  check("two messages in a row each get a reply", true);
+  check("chat pattern asks actually apply, latest wins", await page.evaluate(() => (JSON.parse(window.localStorage.getItem("deckcast-slide-pattern") || "{}").motif) === "stars"));
+  check("chat-applied pattern renders in the preview", (await page.locator(".slide-card .pattern-layer svg").count()) >= 1);
+  check("API key field is visible above the chat", await page.locator("#ns-key").isVisible() && await page.evaluate(() => {
+    const k = document.getElementById("ns-key").getBoundingClientRect();
+    const c = document.getElementById("ns-msgs").getBoundingClientRect();
+    return k.top < c.top + window.scrollY || document.getElementById("api-settings").offsetTop < document.getElementById("ns-msgs").offsetTop;
+  }));
   // 23 Dec live bugs: the send button said "Update" during a turn, and new
   // chat messages landed out of view. The button is always "Send", and the
   // message pane sticks to the bottom for new messages.
@@ -487,7 +531,10 @@ export async function pipeline(task, model, options) {
     const msgs = document.getElementById("ns-msgs");
     msgs.scrollTop = 0;
     msgs.dispatchEvent(new Event("scroll"));
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 400));
+    msgs.scrollTop = 0;
+    msgs.dispatchEvent(new Event("scroll"));
+    await new Promise((r) => setTimeout(r, 200));
     const d = document.createElement("div");
     d.className = "ns-msg bot";
     d.textContent = "A new message while reading history.";

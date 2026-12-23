@@ -3,6 +3,10 @@
 // Every bullet keeps the index of the transcript sentence it came from, so the
 // fact checker can verify each claim against its source.
 
+import { drawPatternPptx, validatePatternSpec, readableInkOn } from "./deckcast-patterns.js";
+
+export { PATTERN_MOTIFS, PATTERN_ARRANGEMENTS, validatePatternSpec, patternFromRequest, patternSvg, describePattern, OFFLINE_PATTERN_WORDS } from "./deckcast-patterns.js";
+
 const STOPWORDS = new Set([
   "a", "an", "the", "and", "or", "but", "if", "then", "else", "when", "while",
   "of", "at", "by", "for", "with", "about", "into", "through", "after", "over",
@@ -1091,21 +1095,27 @@ export function slugify(title) {
 // themeName picks the export theme ("cream", "light" or "dark"); anything else
 // falls back to cream, the site palette. The export is independent of the
 // site's own palette: the site stays cream and blue, the deck follows the
-// visitor's chosen theme.
-export function createPptx(PptxGenJSClass, slides, title, themeName = "cream") {
+// visitor's chosen theme. pattern is an optional validated pattern spec (see
+// deckcast-patterns.js): drawn as shapes behind the text on every slide, with
+// opacity capped so the text stays readable. A pattern background colour
+// replaces the slide background and the ink flips to whichever of dark or
+// cream contrasts with it, so a dark pattern never gets dark text.
+export function createPptx(PptxGenJSClass, slides, title, themeName = "cream", pattern = null) {
   const pptx = new PptxGenJSClass();
   pptx.defineLayout({ name: "WIDE", width: 13.33, height: 7.5 });
   pptx.layout = "WIDE";
   pptx.author = "DeckCast";
   pptx.title = title || "DeckCast deck";
   const t = PPTX_THEMES[resolveExportTheme(themeName)];
-  const INK = t.ink;
-  const MUTED = t.muted;
+  const checkedPattern = pattern ? validatePatternSpec(pattern) : null;
+  const spec = checkedPattern && checkedPattern.ok ? checkedPattern.spec : null;
+  const INK = spec && spec.background ? readableInkOn(spec.background) : t.ink;
+  const MUTED = spec && spec.background ? INK : t.muted;
   const BLUE = t.accent;
   // The title slide uses the deeper title colour, content slides the lighter
   // card colour, and every slide keeps the accent top rule.
-  const CREAM = t.titleBg;
-  const CARD = t.card;
+  const CREAM = spec && spec.background ? spec.background : t.titleBg;
+  const CARD = spec && spec.background ? spec.background : t.card;
   const BORDER = t.border;
   for (const slide of slides) {
     const s = pptx.addSlide();
@@ -1114,6 +1124,7 @@ export function createPptx(PptxGenJSClass, slides, title, themeName = "cream") {
     if (slide.notes) s.addNotes(slide.notes);
     s.background = { color: slide.type === "title" ? CREAM : CARD };
     s.addShape("rect", { x: 0, y: 0, w: 13.33, h: 0.12, fill: { color: BLUE } });
+    if (spec) drawPatternPptx(s, spec);
     if (slide.type === "title") {
       s.addText(slide.title, { x: 0.8, y: 2.4, w: 11.73, h: 1.4, fontSize: 40, bold: true, color: INK, align: "center" });
       s.addText("Made with DeckCast", { x: 0.8, y: 6.6, w: 11.73, h: 0.4, fontSize: 12, color: MUTED, align: "center" });
